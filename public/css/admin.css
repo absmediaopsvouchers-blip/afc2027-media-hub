@@ -161,6 +161,22 @@
 .dp-sub { color: rgba(255, 255, 255, .72); font-size: .7rem; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; }
 .dp-body { display: flex; align-items: center; gap: 14px; padding: 16px; background: var(--surface); }
 .dp-hint { color: var(--faint); font-size: .82rem; font-weight: 600; }
+.dp-icon-preview { display: flex; align-items: center; gap: 9px; margin-left: auto; }
+.dp-icon { width: 40px; height: 40px; border-radius: 11px; display: grid; place-items: center; overflow: hidden; flex: none; box-shadow: 0 2px 8px rgba(16,26,46,.18), inset 0 0 0 1px rgba(0,0,0,.05); }
+.dp-icon svg { width: 20px; height: 20px; }
+
+/* ---- official-language picker (press editor) ------------------------------ */
+.lang-picker { display: flex; flex-wrap: wrap; gap: 8px; }
+.lang-opt {
+  display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+  padding: 6px 11px; border: 1px solid var(--line); border-radius: 999px;
+  background: var(--surface); font-size: .82rem; font-weight: 600; color: var(--muted);
+  user-select: none; transition: background-color .12s, border-color .12s, color .12s;
+}
+.lang-opt:hover { border-color: var(--accent); }
+.lang-opt input { position: absolute; opacity: 0; width: 0; height: 0; }
+.lang-opt .lang-flag { font-size: 1.05rem; line-height: 1; }
+.lang-opt.on { background: var(--accent-soft, #eaf0ff); border-color: var(--accent); color: var(--accent-press, var(--accent)); }
 
 /* ---- live feed status tags ------------------------------------------------ */
 

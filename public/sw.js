@@ -11,7 +11,7 @@
        the daily voucher limits must be enforced server-side).
    ========================================================================== */
 
-const CACHE = 'media-hub-v27';
+const CACHE = 'media-hub-v28';
 
 const SHELL = [
   '/',

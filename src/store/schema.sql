@@ -56,13 +56,14 @@ CREATE TABLE IF NOT EXISTS news (
 );
 
 CREATE TABLE IF NOT EXISTS press_conferences (
-  id     TEXT PRIMARY KEY,
-  date   TEXT,
-  time   TEXT,
-  team   TEXT,
-  room   TEXT,
-  status TEXT,
-  note   TEXT
+  id        TEXT PRIMARY KEY,
+  date      TEXT,
+  time      TEXT,
+  team      TEXT,
+  room      TEXT,
+  status    TEXT,
+  note      TEXT,
+  languages TEXT NOT NULL DEFAULT '[]'   -- JSON array of ISO language codes, e.g. ["ar","en"]
 );
 
 CREATE TABLE IF NOT EXISTS transport (

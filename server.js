@@ -112,10 +112,14 @@ async function main() {
     const hex = (v, fallback) => (/^#[0-9a-fA-F]{6}$/.test(v || '') ? v : fallback);
     const name = String(s.appName || s.headerTitle || (meta && meta.event) || 'AFC 2027 Media Hub — Meal Vouchers').slice(0, 60);
     const shortName = String(s.appShortName || s.headerTitle || 'Media Hub').slice(0, 20);
-    const logoType = typeof s.logo === 'string' && s.logo.startsWith('data:')
-      ? (s.logo.slice(5, s.logo.indexOf(';')) || 'image/png') : null;
-    const icons = logoType
-      ? [{ src: s.logo, sizes: 'any', type: logoType, purpose: 'any' }]
+    // The PWA install / home-screen icon is its own setting (appIcon), falling
+    // back to the header logo, then the built-in SVG — so admins can give the
+    // installed app a different icon from the in-app header brand-mark.
+    const iconData = (typeof s.appIcon === 'string' && s.appIcon.startsWith('data:')) ? s.appIcon
+      : (typeof s.logo === 'string' && s.logo.startsWith('data:')) ? s.logo : null;
+    const iconType = iconData ? (iconData.slice(5, iconData.indexOf(';')) || 'image/png') : null;
+    const icons = iconData
+      ? [{ src: iconData, sizes: 'any', type: iconType, purpose: 'any' }]
       : [{ src: '/icons/icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' }];
     res.set('Cache-Control', 'no-cache');
     res.type('application/manifest+json').send(JSON.stringify({

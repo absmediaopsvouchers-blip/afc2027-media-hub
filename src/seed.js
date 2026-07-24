@@ -88,14 +88,14 @@ function getSeedData() {
 
     // Press conference schedule (Tab 2 / Admin CMS).
     pressConferences: [
-      { id: 'PC-1001', date: dayStr(0), time: '11:00', team: 'Saudi Arabia', room: 'PC Room 1', status: 'Concluded', note: 'Head Coach & Captain — matchday-minus-one briefing.' },
-      { id: 'PC-1002', date: dayStr(0), time: '12:30', team: 'Japan', room: 'PC Room 2', status: 'Live', note: 'Head Coach & Goalkeeper — tactical preview and squad health.' },
-      { id: 'PC-1003', date: dayStr(0), time: '14:00', team: 'Australia', room: 'PC Room 1', status: 'Delayed', note: 'Team Manager — delayed ~20 min, awaiting squad arrival.' },
-      { id: 'PC-1004', date: dayStr(0), time: '16:00', team: 'Iran', room: 'PC Room 2', status: 'Scheduled', note: 'Head Coach & Designated Player — Group C preview.' },
-      { id: 'PC-1005', date: dayStr(0), time: '18:30', team: 'South Korea', room: 'Main Auditorium', status: 'Scheduled', note: 'Pre-match press conference — full squad availability.' },
-      { id: 'PC-1006', date: dayStr(1), time: '10:30', team: 'Qatar', room: 'PC Room 1', status: 'Scheduled', note: 'Defending champions — tournament opener media call.' },
-      { id: 'PC-1007', date: dayStr(1), time: '11:30', team: 'Uzbekistan', room: 'PC Room 1', status: 'Scheduled', note: 'Head Coach & Captain — opening fixture preview.' },
-      { id: 'PC-1008', date: dayStr(1), time: '13:00', team: 'Iraq', room: 'PC Room 2', status: 'Scheduled', note: 'National Press Officer — squad announcement.' },
+      { id: 'PC-1001', date: dayStr(0), time: '11:00', team: 'Saudi Arabia', room: 'PC Room 1', status: 'Concluded', note: 'Head Coach & Captain — matchday-minus-one briefing.', languages: ['ar', 'en'] },
+      { id: 'PC-1002', date: dayStr(0), time: '12:30', team: 'Japan', room: 'PC Room 2', status: 'Live', note: 'Head Coach & Goalkeeper — tactical preview and squad health.', languages: ['ja', 'en'] },
+      { id: 'PC-1003', date: dayStr(0), time: '14:00', team: 'Australia', room: 'PC Room 1', status: 'Delayed', note: 'Team Manager — delayed ~20 min, awaiting squad arrival.', languages: ['en'] },
+      { id: 'PC-1004', date: dayStr(0), time: '16:00', team: 'Iran', room: 'PC Room 2', status: 'Scheduled', note: 'Head Coach & Designated Player — Group C preview.', languages: ['fa', 'en'] },
+      { id: 'PC-1005', date: dayStr(0), time: '18:30', team: 'South Korea', room: 'Main Auditorium', status: 'Scheduled', note: 'Pre-match press conference — full squad availability.', languages: ['ko', 'en'] },
+      { id: 'PC-1006', date: dayStr(1), time: '10:30', team: 'Qatar', room: 'PC Room 1', status: 'Scheduled', note: 'Defending champions — tournament opener media call.', languages: ['ar', 'en'] },
+      { id: 'PC-1007', date: dayStr(1), time: '11:30', team: 'Uzbekistan', room: 'PC Room 1', status: 'Scheduled', note: 'Head Coach & Captain — opening fixture preview.', languages: ['uz', 'en'] },
+      { id: 'PC-1008', date: dayStr(1), time: '13:00', team: 'Iraq', room: 'PC Room 2', status: 'Scheduled', note: 'National Press Officer — squad announcement.', languages: ['ar', 'en'] },
     ],
 
     // News & media updates feed (Tab 3 / Admin CMS).

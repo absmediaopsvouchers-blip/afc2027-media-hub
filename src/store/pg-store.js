@@ -110,6 +110,7 @@ async function migrate() {
       status TEXT,
       note   TEXT
     );
+    ALTER TABLE press_conferences ADD COLUMN IF NOT EXISTS languages TEXT NOT NULL DEFAULT '[]';
     CREATE TABLE IF NOT EXISTS transport (
       id              TEXT PRIMARY KEY,
       route           TEXT,
@@ -201,8 +202,8 @@ async function seedIfEmpty() {
   }
   for (const p of seed.pressConferences) {
     await q(
-      'INSERT INTO press_conferences (id, date, time, team, room, status, note) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (id) DO NOTHING',
-      [p.id, p.date, p.time, p.team, p.room, p.status, p.note]
+      'INSERT INTO press_conferences (id, date, time, team, room, status, note, languages) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (id) DO NOTHING',
+      [p.id, p.date, p.time, p.team, p.room, p.status, p.note, JSON.stringify(p.languages || [])]
     );
   }
   for (const t of seed.transport) {
@@ -438,20 +439,28 @@ async function deleteNews(id) {
 
 // ---- press conferences ------------------------------------------------------
 
+function pressRow(r) {
+  let languages = [];
+  try { languages = r.languages ? JSON.parse(r.languages) : []; } catch (e) { languages = []; }
+  return { ...r, languages };
+}
+
 async function listPress() {
   const { rows } = await q('SELECT * FROM press_conferences');
-  return rows;
+  return rows.map(pressRow);
 }
 
 async function createPress(item) {
-  await q('INSERT INTO press_conferences (id, date, time, team, room, status, note) VALUES ($1,$2,$3,$4,$5,$6,$7)', [
-    item.id, item.date, item.time, item.team, item.room, item.status, item.note,
+  await q('INSERT INTO press_conferences (id, date, time, team, room, status, note, languages) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [
+    item.id, item.date, item.time, item.team, item.room, item.status, item.note, JSON.stringify(item.languages || []),
   ]);
   return item;
 }
 
 async function updatePress(id, fields) {
-  const allowed = ['date', 'time', 'team', 'room', 'status', 'note'];
+  // languages is stored as JSON text — serialize it if present.
+  if (fields.languages !== undefined) fields = { ...fields, languages: JSON.stringify(fields.languages) };
+  const allowed = ['date', 'time', 'team', 'room', 'status', 'note', 'languages'];
   const sets = [];
   const vals = [];
   for (const f of allowed) {
@@ -462,11 +471,11 @@ async function updatePress(id, fields) {
   }
   if (!sets.length) {
     const { rows } = await q('SELECT * FROM press_conferences WHERE id = $1', [id]);
-    return rows[0] || null;
+    return rows[0] ? pressRow(rows[0]) : null;
   }
   vals.push(id);
   const { rows } = await q(`UPDATE press_conferences SET ${sets.join(', ')} WHERE id = $${vals.length} RETURNING *`, vals);
-  return rows[0] || null;
+  return rows[0] ? pressRow(rows[0]) : null;
 }
 
 async function deletePress(id) {

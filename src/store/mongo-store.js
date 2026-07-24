@@ -63,7 +63,7 @@ async function init() {
   const Voucher = model('Voucher', voucherSchema);
 
   const News = model('News', new Schema({ id: { type: String, unique: true }, title: String, body: String, category: String, pinned: Boolean, timestamp: String, attachments: { type: Array, default: [] } }, opts));
-  const Press = model('Press', new Schema({ id: { type: String, unique: true }, date: String, time: String, team: String, room: String, status: String, note: String }, opts));
+  const Press = model('Press', new Schema({ id: { type: String, unique: true }, date: String, time: String, team: String, room: String, status: String, note: String, languages: { type: Array, default: [] } }, opts));
   const Transport = model('Transport', new Schema({ id: { type: String, unique: true }, route: String, type: String, from: String, to: String, frequency: String, firstDeparture: String, lastDeparture: String, duration: String, notes: String }, opts));
   const Category = model('Category', new Schema({ id: { type: String, unique: true }, name: String, color: String }, opts));
   const Settings = model('Settings', new Schema({ key: { type: String, unique: true }, data: { type: Object, default: {} } }, opts));
@@ -260,7 +260,7 @@ async function createPress(item) {
 }
 
 async function updatePress(id, fields) {
-  const allowed = pick(fields, ['date', 'time', 'team', 'room', 'status', 'note']);
+  const allowed = pick(fields, ['date', 'time', 'team', 'room', 'status', 'note', 'languages']);
   return strip(await models.Press.findOneAndUpdate({ id }, { $set: allowed }, { new: true }).lean());
 }
 

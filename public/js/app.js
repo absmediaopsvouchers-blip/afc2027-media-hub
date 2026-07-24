@@ -851,6 +851,7 @@ async function renderPress() {
           <div class="pc-team">${esc(pc.team)}</div>
           <div class="pc-meta">${esc(pc.room || '')}</div>
           ${pc.note ? `<div class="pc-note">${esc(pc.note)}</div>` : ''}
+          ${langChips(pc.languages)}
         </div>
         <span class="badge ${badge}"><span class="dot"></span>${esc(pc.status)}</span>
       </div>`;

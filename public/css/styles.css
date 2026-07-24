@@ -569,6 +569,17 @@ h1, h2, h3, h4 { margin: 0; line-height: 1.25; letter-spacing: -.01em; }
 .pc-meta { font-size: .85rem; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .pc-note { font-size: .85rem; color: var(--muted); margin-top: 3px; }
 
+/* ---- official-language flag chips (press conferences) --------------------- */
+.lang-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.lang-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 9px 3px 7px; border-radius: 999px;
+  background: var(--surface-2, #f1f4f8); border: 1px solid var(--line, #e2e8f0);
+  font-size: .74rem; font-weight: 600; color: var(--muted, #5c6a7e); line-height: 1.4;
+}
+.lang-chip .lang-flag { font-size: .95rem; line-height: 1; }
+.lang-chip .lang-name { letter-spacing: .01em; }
+
 /* =============================================================================
    News feed
    ========================================================================== */

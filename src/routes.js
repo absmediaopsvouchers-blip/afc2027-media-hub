@@ -171,7 +171,9 @@ function sanitizeTheme(body) {
   if (body.appName !== undefined) t.appName = String(body.appName).slice(0, 60);
   if (body.appShortName !== undefined) t.appShortName = String(body.appShortName).slice(0, 20);
   if (body.font !== undefined) t.font = THEME_FONTS.includes(String(body.font)) ? String(body.font) : 'IBM Plex Sans';
-  for (const [k, max, label] of [['logo', 1.2 * 1024 * 1024, 'Logo'], ['background', 2.6 * 1024 * 1024, 'Background']]) {
+  // logo    = header brand-mark shown in the app bar
+  // appIcon = PWA install / home-screen icon (independent of the header logo)
+  for (const [k, max, label] of [['logo', 1.2 * 1024 * 1024, 'Logo'], ['appIcon', 1.2 * 1024 * 1024, 'App icon'], ['background', 2.6 * 1024 * 1024, 'Background']]) {
     if (body[k] === undefined) continue;
     const v = String(body[k] || '');
     if (v === '') { t[k] = ''; continue; }
@@ -1116,6 +1118,22 @@ router.put('/theme', requireAdmin, wrap(async (req, res) => {
 
 // ---- Press conference CMS ---------------------------------------------------
 
+// Normalise a submitted list of official-language codes to a deduped array of
+// lowercase 2-letter ISO codes (e.g. ['ar','en','ja']). Accepts an array or a
+// comma-separated string; caps at 8 so a record can't carry an unbounded list.
+function sanitizeLangCodes(raw) {
+  let arr = raw;
+  if (typeof raw === 'string') arr = raw.split(',');
+  if (!Array.isArray(arr)) return [];
+  const out = [];
+  for (const v of arr) {
+    const code = String(v || '').trim().toLowerCase();
+    if (/^[a-z]{2}$/.test(code) && !out.includes(code)) out.push(code);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
 router.post('/press-conferences', requireAdmin, wrap(async (req, res) => {
   const item = {
     id: uid('PC'),
@@ -1125,6 +1143,7 @@ router.post('/press-conferences', requireAdmin, wrap(async (req, res) => {
     room: String(req.body.room || '').trim() || 'PC Room 1',
     status: String(req.body.status || 'Scheduled').trim(),
     note: String(req.body.note || '').trim(),
+    languages: sanitizeLangCodes(req.body.languages),
   };
   await store.createPress(item);
   res.status(201).json(item);
@@ -1135,6 +1154,7 @@ router.put('/press-conferences/:id', requireAdmin, wrap(async (req, res) => {
   for (const f of ['date', 'time', 'team', 'room', 'status', 'note']) {
     if (req.body[f] !== undefined) fields[f] = String(req.body[f]).trim();
   }
+  if (req.body.languages !== undefined) fields.languages = sanitizeLangCodes(req.body.languages);
   const updated = await store.updatePress(req.params.id, fields);
   if (!updated) return res.status(404).json({ error: 'Press conference not found.' });
   res.json(updated);

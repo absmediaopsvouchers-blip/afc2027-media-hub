@@ -937,6 +937,7 @@ function renderPressList() {
         </div>
         <div class="mgr-sub">${esc(dayLabel(p.date))} · ${esc(p.time || '—')} · ${esc(p.room || '')}</div>
         ${p.note ? `<div class="mgr-body">${esc(p.note)}</div>` : ''}
+        ${langChips(p.languages)}
       </div>
       <div class="mgr-actions">
         <button class="btn btn-ghost btn-icon" title="Edit" data-edit="${esc(p.id)}">${ICONS.edit}</button>
@@ -952,7 +953,8 @@ function renderPressList() {
 
 function openPressEditor(item) {
   const ed = document.getElementById('pc-editor');
-  const it = item || { date: dayStr(0), time: '11:00', team: '', room: 'PC Room 1', status: 'Scheduled', note: '' };
+  const it = item || { date: dayStr(0), time: '11:00', team: '', room: 'PC Room 1', status: 'Scheduled', note: '', languages: [] };
+  const langs = Array.isArray(it.languages) ? it.languages : [];
   ed.innerHTML = `
     <div class="editor">
       <div class="row2">
@@ -969,6 +971,13 @@ function openPressEditor(item) {
       </div>
       <div class="field"><label>Notes</label>
         <textarea class="textarea" id="pe-note" placeholder="Speakers, topic, advisories…">${esc(it.note)}</textarea></div>
+      <div class="field"><label>Official languages <span class="hint">— shown to media as country flags</span></label>
+        <div class="lang-picker" id="pe-langs">${LANGUAGES.map((l) => `
+          <label class="lang-opt${langs.includes(l.code) ? ' on' : ''}">
+            <input type="checkbox" value="${l.code}" ${langs.includes(l.code) ? 'checked' : ''}>
+            <span class="lang-flag">${l.flag}</span><span class="lang-opt-name">${esc(l.name)}</span>
+          </label>`).join('')}</div>
+      </div>
       <div class="editor-actions">
         <button class="btn btn-ghost btn-sm" id="pe-cancel">Cancel</button>
         <button class="btn btn-primary btn-sm" id="pe-save">${ICONS.check}<span>${item ? 'Save changes' : 'Add conference'}</span></button>
@@ -977,6 +986,10 @@ function openPressEditor(item) {
   ed.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   document.getElementById('pe-cancel').addEventListener('click', () => { ed.innerHTML = ''; });
   document.getElementById('pe-save').addEventListener('click', () => savePress(item ? item.id : null));
+  // Toggle the selected style on each language chip as it's checked/unchecked.
+  $all('#pe-langs .lang-opt input').forEach((cb) => cb.addEventListener('change', () => {
+    cb.closest('.lang-opt').classList.toggle('on', cb.checked);
+  }));
   document.getElementById('pe-team').focus();
 }
 
@@ -988,6 +1001,7 @@ async function savePress(id) {
     room: val('pe-room'),
     status: val('pe-status'),
     note: val('pe-note').trim(),
+    languages: $all('#pe-langs input:checked').map((c) => c.value),
   };
   if (!payload.team) { toast('Please enter a team / organisation.', 'error'); return; }
   if (!payload.date || !payload.time) { toast('Please set a date and time.', 'error'); return; }
@@ -1609,10 +1623,11 @@ async function doResetVouchers() {
 
 const DESIGN_DEFAULTS = {
   brandColor: '#12274a', accentColor: '#2f6bff', bgColor: '#eef1f5',
-  font: 'IBM Plex Sans', headerTitle: '', headerSubtitle: '', logo: '', background: '',
+  font: 'IBM Plex Sans', headerTitle: '', headerSubtitle: '', logo: '', appIcon: '', background: '',
   appName: '', appShortName: '',
 };
 let designLogo = '';
+let designAppIcon = '';
 let designBg = '';
 
 async function renderDesignMgr() {
@@ -1634,6 +1649,7 @@ function designColorField(id, label, value) {
 function renderDesignForm() {
   const t = { ...DESIGN_DEFAULTS, ...(adminState.theme || {}) };
   designLogo = t.logo || '';
+  designAppIcon = t.appIcon || '';
   designBg = t.background || '';
   document.getElementById('design-body').innerHTML = `
     <p class="mgr-note">${ICONS.info}<span>Tailor the look for your event — changes preview instantly. Click <strong>Save &amp; apply</strong> to publish for everyone (client &amp; admin).</span></p>
@@ -1656,14 +1672,22 @@ function renderDesignForm() {
         <div class="field"><label>Font</label><select class="select" id="d-font">${THEME_FONTS.map((f) => `<option ${f.name === t.font ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></div>
       </div>
       <div class="row2">
-        <div class="field"><label>Logo <span class="hint">— app + install icon · max 1 MB</span></label>
+        <div class="field"><label>Header logo <span class="hint">— brand-mark in the app bar · max 1 MB</span></label>
           <div class="att-editor"><div class="att-list" id="d-logo-list"></div>
             <label class="btn btn-ghost btn-sm att-add">${ICONS.plus}<span>Upload logo</span><input type="file" id="d-logo-input" accept="image/png,image/jpeg,image/webp,image/svg+xml" hidden></label></div>
         </div>
+        <div class="field"><label>App / install icon <span class="hint">— home-screen icon · max 1 MB</span></label>
+          <div class="att-editor"><div class="att-list" id="d-appicon-list"></div>
+            <label class="btn btn-ghost btn-sm att-add">${ICONS.plus}<span>Upload icon</span><input type="file" id="d-appicon-input" accept="image/png,image/jpeg,image/webp,image/svg+xml" hidden></label></div>
+          <p class="hint" style="margin:6px 2px 0">Leave empty to reuse the header logo for the installed-app icon.</p>
+        </div>
+      </div>
+      <div class="row2">
         <div class="field"><label>Background image <span class="hint">— optional · max 2.5 MB</span></label>
           <div class="att-editor"><div class="att-list" id="d-bg-list"></div>
             <label class="btn btn-ghost btn-sm att-add">${ICONS.plus}<span>Upload background</span><input type="file" id="d-bg-input" accept="image/png,image/jpeg,image/webp" hidden></label></div>
         </div>
+        <div class="field"></div>
       </div>
       <div class="editor-actions">
         <button class="btn btn-ghost btn-sm" id="d-reset">Reset to defaults</button>
@@ -1678,6 +1702,7 @@ function renderDesignForm() {
     hx.addEventListener('input', () => { if (/^#[0-9a-fA-F]{6}$/.test(hx.value)) { pk.value = hx.value; onDesignChange(); } });
   });
   document.getElementById('d-logo-input').addEventListener('change', (e) => onDesignFile(e, 'logo'));
+  document.getElementById('d-appicon-input').addEventListener('change', (e) => onDesignFile(e, 'appicon'));
   document.getElementById('d-bg-input').addEventListener('change', (e) => onDesignFile(e, 'bg'));
   document.getElementById('d-save').addEventListener('click', saveDesign);
   document.getElementById('d-reset').addEventListener('click', resetDesign);
@@ -1696,6 +1721,7 @@ function readDesignForm() {
     bgColor: val('d-bg-hex').trim() || val('d-bg'),
     font: val('d-font'),
     logo: designLogo,
+    appIcon: designAppIcon,
     background: designBg,
   };
 }
@@ -1724,7 +1750,14 @@ function renderDesignPreview(t) {
       </div>
       <div class="dp-body">
         <button class="btn btn-primary btn-sm" style="pointer-events:none;background:${accent}">Generate Voucher</button>
-        <span class="dp-hint">Live preview</span>
+        <div class="dp-icon-preview" title="Home-screen / install icon">
+          <div class="dp-icon" style="background:${(t.appIcon || t.logo) ? '#fff' : 'linear-gradient(135deg,' + brand + ',' + accent + ')'}">${
+            (t.appIcon || t.logo)
+              ? `<img src="${t.appIcon || t.logo}" alt="" style="width:100%;height:100%;object-fit:cover">`
+              : `<span style="color:#fff">${ICONS.ticket}</span>`
+          }</div>
+          <span class="dp-hint">${esc(t.appShortName || t.headerTitle || 'Media Hub')}</span>
+        </div>
       </div>
     </div>`;
 }
@@ -1733,27 +1766,34 @@ async function onDesignFile(e, kind) {
   const f = (e.target.files || [])[0];
   e.target.value = '';
   if (!f) return;
-  const max = kind === 'logo' ? 1024 * 1024 : 2.5 * 1024 * 1024;
-  if (f.size > max) { toast(`Image too large (max ${kind === 'logo' ? '1' : '2.5'} MB).`, 'error'); return; }
+  const max = kind === 'bg' ? 2.5 * 1024 * 1024 : 1024 * 1024;
+  if (f.size > max) { toast(`Image too large (max ${kind === 'bg' ? '2.5' : '1'} MB).`, 'error'); return; }
   try {
     const dataUrl = await readFileAsDataURL(f);
-    if (kind === 'logo') designLogo = dataUrl; else designBg = dataUrl;
+    if (kind === 'logo') designLogo = dataUrl;
+    else if (kind === 'appicon') designAppIcon = dataUrl;
+    else designBg = dataUrl;
     renderDesignAssets();
     onDesignChange();
   } catch (err) { toast('Could not read the image.', 'error'); }
 }
 
 function designAssetChip(dataUrl, kind) {
-  return `<div class="att-chip"><span class="att-chip-thumb"><img src="${dataUrl}" alt=""></span><span class="att-chip-name">${kind === 'logo' ? 'Logo' : 'Background'}</span><button type="button" class="att-chip-x" data-rmasset="${kind}" title="Remove">${ICONS.close}</button></div>`;
+  const label = kind === 'logo' ? 'Logo' : kind === 'appicon' ? 'App icon' : 'Background';
+  return `<div class="att-chip"><span class="att-chip-thumb"><img src="${dataUrl}" alt=""></span><span class="att-chip-name">${label}</span><button type="button" class="att-chip-x" data-rmasset="${kind}" title="Remove">${ICONS.close}</button></div>`;
 }
 
 function renderDesignAssets() {
   const lg = document.getElementById('d-logo-list');
+  const ic = document.getElementById('d-appicon-list');
   const bg = document.getElementById('d-bg-list');
   if (lg) lg.innerHTML = designLogo ? designAssetChip(designLogo, 'logo') : '';
+  if (ic) ic.innerHTML = designAppIcon ? designAssetChip(designAppIcon, 'appicon') : '';
   if (bg) bg.innerHTML = designBg ? designAssetChip(designBg, 'bg') : '';
   document.querySelectorAll('[data-rmasset]').forEach((b) => b.addEventListener('click', () => {
-    if (b.dataset.rmasset === 'logo') designLogo = ''; else designBg = '';
+    if (b.dataset.rmasset === 'logo') designLogo = '';
+    else if (b.dataset.rmasset === 'appicon') designAppIcon = '';
+    else designBg = '';
     renderDesignAssets();
     onDesignChange();
   }));
@@ -1770,7 +1810,7 @@ async function saveDesign() {
 async function resetDesign() {
   if (!confirm('Reset all design settings to the defaults?')) return;
   try {
-    await API.put('/theme', { brandColor: '', accentColor: '', bgColor: '', font: 'IBM Plex Sans', headerTitle: '', headerSubtitle: '', logo: '', background: '' }, true);
+    await API.put('/theme', { brandColor: '', accentColor: '', bgColor: '', font: 'IBM Plex Sans', headerTitle: '', headerSubtitle: '', logo: '', appIcon: '', background: '' }, true);
     toast('Reset to defaults — reloading…', 'success');
     setTimeout(() => location.reload(), 700);
   } catch (e) { handleAdminErr(e); }

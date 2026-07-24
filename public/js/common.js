@@ -188,6 +188,49 @@ const TAB_ICON_GALLERY = [
   'megaphone', 'home', 'bell', 'users', 'lock',
 ];
 
+/* ---- languages (press-conf official languages + app 2nd language) --------- */
+
+// Shared catalogue used by (a) the Press-conference "official languages" picker
+// and its flag chips, and (b) the app-wide configurable second language. Each
+// entry carries an ISO code, the English name, the endonym (native name), a
+// flag emoji, and an rtl flag so Arabic/Persian can drive layout direction.
+const LANGUAGES = [
+  { code: 'en', name: 'English',    native: 'English',          flag: '🇬🇧', rtl: false },
+  { code: 'ar', name: 'Arabic',     native: 'العربية',           flag: '🇸🇦', rtl: true  },
+  { code: 'ja', name: 'Japanese',   native: '日本語',            flag: '🇯🇵', rtl: false },
+  { code: 'ko', name: 'Korean',     native: '한국어',            flag: '🇰🇷', rtl: false },
+  { code: 'fa', name: 'Persian',    native: 'فارسی',             flag: '🇮🇷', rtl: true  },
+  { code: 'zh', name: 'Chinese',    native: '中文',              flag: '🇨🇳', rtl: false },
+  { code: 'uz', name: 'Uzbek',      native: 'Oʻzbekcha',         flag: '🇺🇿', rtl: false },
+  { code: 'th', name: 'Thai',       native: 'ไทย',               flag: '🇹🇭', rtl: false },
+  { code: 'vi', name: 'Vietnamese', native: 'Tiếng Việt',        flag: '🇻🇳', rtl: false },
+  { code: 'id', name: 'Indonesian', native: 'Bahasa Indonesia',  flag: '🇮🇩', rtl: false },
+  { code: 'hi', name: 'Hindi',      native: 'हिन्दी',             flag: '🇮🇳', rtl: false },
+  { code: 'fr', name: 'French',     native: 'Français',          flag: '🇫🇷', rtl: false },
+  { code: 'es', name: 'Spanish',    native: 'Español',           flag: '🇪🇸', rtl: false },
+  { code: 'pt', name: 'Portuguese', native: 'Português',         flag: '🇵🇹', rtl: false },
+  { code: 'ru', name: 'Russian',    native: 'Русский',           flag: '🇷🇺', rtl: false },
+  { code: 'de', name: 'German',     native: 'Deutsch',           flag: '🇩🇪', rtl: false },
+];
+
+function langByCode(code) {
+  return LANGUAGES.find((l) => l.code === String(code || '').toLowerCase()) || null;
+}
+
+/** A compact flag + name chip for one language code (used on press cards). */
+function langChip(code) {
+  const l = langByCode(code);
+  if (!l) return '';
+  return `<span class="lang-chip" title="${esc(l.name)} · ${esc(l.native)}"><span class="lang-flag">${l.flag}</span><span class="lang-name">${esc(l.name)}</span></span>`;
+}
+
+/** A row of flag chips for a list of language codes; '' when none. */
+function langChips(codes) {
+  if (!Array.isArray(codes) || !codes.length) return '';
+  const chips = codes.map(langChip).filter(Boolean).join('');
+  return chips ? `<div class="lang-chips">${chips}</div>` : '';
+}
+
 /* ---- toast ---------------------------------------------------------------- */
 
 function toast(msg, type) {
