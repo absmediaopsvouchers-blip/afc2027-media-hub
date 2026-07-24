@@ -231,6 +231,98 @@ function langChips(codes) {
   return chips ? `<div class="lang-chips">${chips}</div>` : '';
 }
 
+/* ---- i18n: fixed UI strings (English + configurable second language) ------- */
+
+// Canonical catalogue of the app's fixed UI strings. `en` is the source text;
+// other keys are shipped translations. Admins can OVERRIDE any of these (both
+// the English "message" and the second-language translation) via
+// Design Studio → Languages, stored in THEME.uiStrings. The app shows English
+// as the primary line and the admin-chosen second language stacked underneath.
+const UI_STRINGS = {
+  'tab.voucher':      { en: 'Meals',            ar: 'الوجبات' },
+  'tab.press':        { en: 'Press',            ar: 'الصحافة' },
+  'tab.news':         { en: 'News',             ar: 'الأخبار' },
+  'tab.transport':    { en: 'Transport',        ar: 'النقل' },
+
+  'meals.title':      { en: 'Meal Voucher',     ar: 'قسيمة الوجبة' },
+  'meals.login.sub':  { en: 'Sign in with your accredited email to access your meal vouchers.', ar: 'سجّل الدخول ببريدك الإلكتروني المعتمد للوصول إلى قسائم وجباتك.' },
+  'meals.form.sub':   { en: 'Generate your digital catering voucher. Limits are enforced centrally, per day.', ar: 'أنشئ قسيمة الطعام الرقمية الخاصة بك. يتم تطبيق الحدود مركزياً، لكل يوم.' },
+  'meals.email.label':{ en: 'Accredited email address', ar: 'البريد الإلكتروني المعتمد' },
+  'meals.continue':   { en: 'Continue',         ar: 'متابعة' },
+  'meals.signedInAs': { en: 'Signed in as',     ar: 'تم تسجيل الدخول باسم' },
+  'meals.signout':    { en: 'Sign out',         ar: 'تسجيل الخروج' },
+  'meals.generate':   { en: 'Generate Voucher', ar: 'إنشاء القسيمة' },
+  'meals.backToVouchers': { en: 'Back to my vouchers', ar: 'العودة إلى قسائمي' },
+
+  'press.title':      { en: 'Press Conferences', ar: 'المؤتمرات الصحفية' },
+  'press.sub':        { en: 'Official team media availabilities and briefings.', ar: 'اللقاءات والإحاطات الإعلامية الرسمية للفرق.' },
+  'press.empty':      { en: 'No press conferences scheduled yet.', ar: 'لا توجد مؤتمرات صحفية مجدولة بعد.' },
+
+  'news.title':       { en: 'News & Media Updates', ar: 'الأخبار والتحديثات الإعلامية' },
+  'news.sub':         { en: 'Live operational updates and official announcements.', ar: 'تحديثات تشغيلية مباشرة وإعلانات رسمية.' },
+  'news.empty':       { en: 'No updates posted yet.', ar: 'لا توجد تحديثات منشورة بعد.' },
+
+  'transport.title':  { en: 'Transport & Shuttles', ar: 'النقل والحافلات' },
+  'transport.sub':    { en: 'Shuttle services from the Main Media Centre to stadiums and training sites — and back.', ar: 'خدمات النقل من المركز الإعلامي الرئيسي إلى الملاعب ومواقع التدريب والعودة.' },
+  'transport.stadium':{ en: 'Stadium shuttles', ar: 'حافلات الملاعب' },
+  'transport.training':{ en: 'Training-site shuttles', ar: 'حافلات مواقع التدريب' },
+  'transport.empty':  { en: 'No shuttle information available.', ar: 'لا تتوفر معلومات عن الحافلات.' },
+};
+
+// Ordered groups purely for the admin translation editor's layout.
+const UI_STRING_GROUPS = [
+  { label: 'Navigation tabs', keys: ['tab.voucher', 'tab.press', 'tab.news', 'tab.transport'] },
+  { label: 'Meal voucher', keys: ['meals.title', 'meals.login.sub', 'meals.form.sub', 'meals.email.label', 'meals.continue', 'meals.signedInAs', 'meals.signout', 'meals.generate', 'meals.backToVouchers'] },
+  { label: 'Press conferences', keys: ['press.title', 'press.sub', 'press.empty'] },
+  { label: 'News & media', keys: ['news.title', 'news.sub', 'news.empty'] },
+  { label: 'Transport', keys: ['transport.title', 'transport.sub', 'transport.stadium', 'transport.training', 'transport.empty'] },
+];
+
+/** The admin-chosen second language code ('' = bilingual display off). */
+function secondLang() {
+  const c = (typeof THEME === 'object' && THEME && THEME.secondLanguage) || '';
+  return langByCode(c) ? String(c).toLowerCase() : '';
+}
+
+/** Admin override for a string, or ''. lang is 'en' (primary) or a 2nd-lang code. */
+function _uiOverride(key, lang) {
+  const o = (typeof THEME === 'object' && THEME && THEME.uiStrings) || {};
+  const e = o[key];
+  return (e && typeof e[lang] === 'string' && e[lang].trim()) ? e[lang] : '';
+}
+
+/** Primary (English) text for a key: admin override → shipped en → the key. */
+function tPrimary(key) {
+  return _uiOverride(key, 'en') || (UI_STRINGS[key] && UI_STRINGS[key].en) || key;
+}
+
+/** Second-language text for a key: admin override → shipped → '' (none). */
+function tSecondary(key) {
+  const sl = secondLang();
+  if (!sl) return '';
+  return _uiOverride(key, sl) || (UI_STRINGS[key] && UI_STRINGS[key][sl]) || '';
+}
+
+// Stack a primary line above an optional second-language line. When no second
+// language is active (or no translation exists) it degrades to the plain
+// escaped primary text, so every call site is safe to switch over.
+function _stack(primaryText, key) {
+  const s = key ? tSecondary(key) : '';
+  if (!s) return esc(primaryText);
+  const l = langByCode(secondLang());
+  const dir = (l && l.rtl) ? ' dir="rtl"' : '';
+  return `<span class="i18n-primary">${esc(primaryText)}</span><span class="i18n-secondary"${dir}>${esc(s)}</span>`;
+}
+
+/** Bilingual HTML for a UI-string key (primary from the catalogue). */
+function tHtml(key) { return _stack(tPrimary(key), key); }
+
+/** Bilingual HTML where the primary text is supplied (e.g. an admin tab label). */
+function biLabel(primaryText, key) { return _stack(primaryText, key); }
+
+/** Plain primary text (no markup) — for attributes / aria / titles. */
+function tText(key) { return tPrimary(key); }
+
 /* ---- toast ---------------------------------------------------------------- */
 
 function toast(msg, type) {

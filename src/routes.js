@@ -170,6 +170,36 @@ function sanitizeTheme(body) {
   // install name; appShortName is the short label shown under the icon.
   if (body.appName !== undefined) t.appName = String(body.appName).slice(0, 60);
   if (body.appShortName !== undefined) t.appShortName = String(body.appShortName).slice(0, 20);
+  // Second display language for the bilingual UI. '' disables it; otherwise a
+  // 2-letter ISO code (validated against the client LANGUAGES catalogue there —
+  // here we only enforce the shape).
+  if (body.secondLanguage !== undefined) {
+    const c = String(body.secondLanguage || '').trim().toLowerCase();
+    if (c === '' || /^[a-z]{2}$/.test(c)) t.secondLanguage = c;
+    else return { ok: false, error: 'Invalid second language.' };
+  }
+  // Admin overrides for the fixed UI strings: { key: { en: '...', ar: '...' } }.
+  // Unknown-shaped entries are dropped so the client can trust the structure.
+  if (body.uiStrings !== undefined) {
+    if (body.uiStrings === null || typeof body.uiStrings !== 'object' || Array.isArray(body.uiStrings)) {
+      return { ok: false, error: 'uiStrings must be an object keyed by string id.' };
+    }
+    const out = {};
+    let keyCount = 0;
+    for (const key of Object.keys(body.uiStrings)) {
+      if (keyCount >= 200 || !/^[a-zA-Z0-9._-]{1,48}$/.test(key)) continue;
+      const raw = body.uiStrings[key];
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      const entry = {};
+      for (const lang of Object.keys(raw)) {
+        if (!/^[a-z]{2}$/.test(lang)) continue;
+        const v = String(raw[lang] == null ? '' : raw[lang]).slice(0, 600);
+        if (v.trim()) entry[lang] = v;
+      }
+      if (Object.keys(entry).length) { out[key] = entry; keyCount++; }
+    }
+    t.uiStrings = out;
+  }
   if (body.font !== undefined) t.font = THEME_FONTS.includes(String(body.font)) ? String(body.font) : 'IBM Plex Sans';
   // logo    = header brand-mark shown in the app bar
   // appIcon = PWA install / home-screen icon (independent of the header logo)

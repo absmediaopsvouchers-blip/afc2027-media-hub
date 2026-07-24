@@ -569,6 +569,18 @@ h1, h2, h3, h4 { margin: 0; line-height: 1.25; letter-spacing: -.01em; }
 .pc-meta { font-size: .85rem; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .pc-note { font-size: .85rem; color: var(--muted); margin-top: 3px; }
 
+/* ---- bilingual (stacked) UI strings -------------------------------------- */
+/* Primary (English) sits above the admin-chosen second language. The secondary
+   line is lighter and slightly smaller, scaling with its context via em. */
+.i18n-primary { display: block; }
+.i18n-secondary {
+  display: block; font-size: .82em; opacity: .68; font-weight: inherit;
+  margin-top: 1px; line-height: 1.35; unicode-bidi: isolate;
+}
+/* Tighter in the compact nav so two lines still fit the bar. */
+.bottomnav .i18n-secondary, .topnav .i18n-secondary { font-size: .74em; margin-top: 0; line-height: 1.15; }
+.page-head h1 .i18n-secondary { font-weight: 600; }
+
 /* ---- official-language flag chips (press conferences) --------------------- */
 .lang-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .lang-chip {

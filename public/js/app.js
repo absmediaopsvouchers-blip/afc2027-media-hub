@@ -20,6 +20,9 @@ const TABS = [
 // Admin-managed custom tabs (GET /api/tabs) are appended after the built-ins.
 const CUSTOM_TAB_ICON = { 'static': 'file', 'feed': 'news', 'external-link': 'arrow' };
 
+// Maps each built-in tab id to its i18n string key for bilingual nav labels.
+const TAB_I18N_KEY = { voucher: 'tab.voucher', press: 'tab.press', news: 'tab.news', transport: 'tab.transport' };
+
 function customTabId(t) { return 'ct-' + t.id; }
 
 // Merge built-in tabs with THEME.builtInTabs overrides + admin custom tabs.
@@ -214,7 +217,14 @@ function buildNavs() {
   const top = document.getElementById('topnav');
   const bottom = document.getElementById('bottomnav');
   const tabs = allTabs();
-  const btn = (t) => `<button data-tab="${esc(t.id)}">${ICONS[t.icon] || ICONS.file}<span>${esc(t.label)}</span></button>`;
+  // Built-in tabs get a bilingual label (primary = the resolved/admin label,
+  // secondary = the 2nd-language translation for that tab). Custom tabs keep
+  // their single admin-defined title.
+  const btn = (t) => {
+    const key = TAB_I18N_KEY[t.id];
+    const label = key ? biLabel(t.label, key) : esc(t.label);
+    return `<button data-tab="${esc(t.id)}">${ICONS[t.icon] || ICONS.file}<span>${label}</span></button>`;
+  };
   top.innerHTML = tabs.map(btn).join('');
   bottom.innerHTML = tabs.map(btn).join('');
   [top, bottom].forEach((nav) => {
@@ -335,8 +345,14 @@ function eventRelLabel(ymd) {
 function pageHead(title, sub) {
   return `<div class="page-head"><h1>${esc(title)}</h1><p>${esc(sub)}</p></div>`;
 }
+/** Bilingual page head built from i18n keys (primary + optional 2nd language). */
+function pageHeadT(titleKey, subKey) {
+  return `<div class="page-head"><h1>${tHtml(titleKey)}</h1><p>${tHtml(subKey)}</p></div>`;
+}
 function loadingHtml() { return `<div class="loading"><div class="spinner"></div>Loading…</div>`; }
 function emptyHtml(msg) { return `<div class="card card-pad empty">${ICONS.info}<div>${esc(msg)}</div></div>`; }
+/** Empty-state card whose message is a bilingual i18n key. */
+function emptyHtmlT(key) { return `<div class="card card-pad empty">${ICONS.info}<div>${tHtml(key)}</div></div>`; }
 function errorHtml(msg) { return `<div class="alert alert-error">${ICONS.alert}<div>${esc(msg)}</div></div>`; }
 
 /* =============================================================================
@@ -355,15 +371,15 @@ function renderVoucher() {
 function renderMealsLogin(errorMsg) {
   const f = state.form;
   view().innerHTML = `
-    ${pageHead('Meal Voucher', 'Sign in with your accredited email to access your meal vouchers.')}
+    ${pageHeadT('meals.title', 'meals.login.sub')}
     <div class="card meals-login-card">
       <div id="login-alert">${errorMsg ? `<div class="alert alert-error login-error">${ICONS.ban}<div>${esc(errorMsg)}</div></div>` : ''}</div>
       <div class="field">
-        <label for="login-email">Accredited email address</label>
+        <label for="login-email">${tHtml('meals.email.label')}</label>
         <input class="input" id="login-email" type="email" inputmode="email" autocomplete="email"
                placeholder="you@press.example" value="${esc(f.email)}">
       </div>
-      <button class="btn btn-primary btn-block" id="login-submit">${ICONS.lock}<span>Continue</span></button>
+      <button class="btn btn-primary btn-block" id="login-submit">${ICONS.lock}<span>${tHtml('meals.continue')}</span></button>
       <p class="meals-login-hint">Only media registered at the MMC/SMC Media Welcome desk can generate meal vouchers.</p>
     </div>
   `;
@@ -416,11 +432,11 @@ function renderVoucherForm() {
   // In legacy mode we still ask first-timers for their accreditation number.
   const showAccRow = !strict && f.known !== true;
   view().innerHTML = `
-    ${pageHead('Meal Voucher', 'Generate your digital catering voucher. Limits are enforced centrally, per day.')}
+    ${pageHeadT('meals.title', 'meals.form.sub')}
     <div class="signed-in-bar">
       ${ICONS.check}
-      <span>Signed in as <strong>${esc(state.auth.email)}</strong>${state.auth.accreditationNumber ? ` · <span class="mono">${esc(state.auth.accreditationNumber)}</span>` : ''}</span>
-      <button type="button" class="link-btn" id="v-signout">${ICONS.logout}<span>Sign out</span></button>
+      <span>${esc(tText('meals.signedInAs'))} <strong>${esc(state.auth.email)}</strong>${state.auth.accreditationNumber ? ` · <span class="mono">${esc(state.auth.accreditationNumber)}</span>` : ''}</span>
+      <button type="button" class="link-btn" id="v-signout">${ICONS.logout}<span>${tHtml('meals.signout')}</span></button>
     </div>
     <div id="v-result"></div>
     <div id="v-mine"></div>
@@ -439,7 +455,7 @@ function renderVoucherForm() {
         <label>Meal type</label>
         <div class="seg" id="v-meal"></div>
       </div>
-      <button class="btn btn-primary btn-block" id="v-submit">${ICONS.ticket}<span>Generate Voucher</span></button>
+      <button class="btn btn-primary btn-block" id="v-submit">${ICONS.ticket}<span>${tHtml('meals.generate')}</span></button>
     </div>
   `;
 
@@ -642,7 +658,7 @@ async function submitVoucher() {
     }
   } finally {
     btn.disabled = false;
-    btn.innerHTML = `${ICONS.ticket}<span>Generate Voucher</span>`;
+    btn.innerHTML = `${ICONS.ticket}<span>${tHtml('meals.generate')}</span>`;
   }
 }
 
@@ -658,7 +674,7 @@ function showTicket(v, registeredNow) {
   const mealLabel = v.mealType === 'Meal' ? 'Media Café Meal' : v.mealType;
   const kicker = v.locationType === 'Stadium' ? 'Stadium · Media Café' : v.locationType;
   document.getElementById('v-result').innerHTML = `
-    <button class="btn btn-ghost btn-sm ticket-back" id="v-back">${ICONS.back}<span>Back to my vouchers</span></button>
+    <button class="btn btn-ghost btn-sm ticket-back" id="v-back">${ICONS.back}<span>${tHtml('meals.backToVouchers')}</span></button>
     <div class="ticket">
       <div class="ticket-top type-${esc(v.locationType)}">
         <div>
@@ -828,13 +844,13 @@ function stopTicketPoll() {
    ========================================================================== */
 
 async function renderPress() {
-  view().innerHTML = pageHead('Press Conferences', 'Official team media availabilities and briefings.') + loadingHtml();
+  view().innerHTML = pageHeadT('press.title', 'press.sub') + loadingHtml();
   let list;
   try { list = await API.get('/press-conferences'); }
-  catch (e) { view().innerHTML = pageHead('Press Conferences', 'Official team media availabilities and briefings.') + errorHtml(e.message); return; }
+  catch (e) { view().innerHTML = pageHeadT('press.title', 'press.sub') + errorHtml(e.message); return; }
 
-  let html = pageHead('Press Conferences', 'Official team media availabilities and briefings.');
-  if (!list.length) { view().innerHTML = html + emptyHtml('No press conferences scheduled yet.'); return; }
+  let html = pageHeadT('press.title', 'press.sub');
+  if (!list.length) { view().innerHTML = html + emptyHtmlT('press.empty'); return; }
 
   const byDate = {};
   for (const pc of list) (byDate[pc.date] = byDate[pc.date] || []).push(pc);
@@ -866,14 +882,15 @@ async function renderPress() {
    ========================================================================== */
 
 async function renderNews(title, sub) {
-  const head = pageHead(title || 'News & Media Updates', sub || 'Live operational updates and official announcements.');
+  // Built-in News tab → bilingual head; a custom feed tab passes its own title.
+  const head = (title || sub) ? pageHead(title || 'News & Media Updates', sub || 'Live operational updates and official announcements.') : pageHeadT('news.title', 'news.sub');
   view().innerHTML = head + pushToggleHtml() + loadingHtml();
   wirePushToggle();
   let list;
   try { list = await API.get('/news'); }
   catch (e) { view().innerHTML = head + pushToggleHtml() + errorHtml(e.message); wirePushToggle(); return; }
 
-  if (!list.length) { view().innerHTML = head + pushToggleHtml() + emptyHtml('No updates posted yet.'); wirePushToggle(); return; }
+  if (!list.length) { view().innerHTML = head + pushToggleHtml() + emptyHtmlT('news.empty'); wirePushToggle(); return; }
 
   state.news = list; // kept so attachment clicks can look up the data URL
   let html = head + pushToggleHtml() + '<div class="card">';
@@ -1029,23 +1046,23 @@ function openLightbox(dataUrl, name) {
    ========================================================================== */
 
 async function renderTransport() {
-  const head = pageHead('Transport & Shuttles', 'Shuttle services from the Main Media Centre to stadiums and training sites — and back.');
+  const head = pageHeadT('transport.title', 'transport.sub');
   view().innerHTML = head + loadingHtml();
   let list;
   try { list = await API.get('/transport'); }
   catch (e) { view().innerHTML = head + errorHtml(e.message); return; }
 
-  if (!list.length) { view().innerHTML = head + emptyHtml('No shuttle information available.'); return; }
+  if (!list.length) { view().innerHTML = head + emptyHtmlT('transport.empty'); return; }
 
   const sections = [
-    { type: 'Stadium', label: 'Stadium shuttles' },
-    { type: 'Training', label: 'Training-site shuttles' },
+    { type: 'Stadium', key: 'transport.stadium' },
+    { type: 'Training', key: 'transport.training' },
   ];
   let html = head;
   for (const s of sections) {
     const routes = list.filter((r) => r.type === s.type);
     if (!routes.length) continue;
-    html += `<div class="section-label">${esc(s.label)}</div><div class="grid grid-auto">`;
+    html += `<div class="section-label">${tHtml(s.key)}</div><div class="grid grid-auto">`;
     for (const r of routes) {
       const badge = r.type === 'Stadium' ? 'badge-blue' : 'badge-green';
       html += `<div class="card route-card">

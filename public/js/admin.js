@@ -1689,6 +1689,17 @@ function renderDesignForm() {
         </div>
         <div class="field"></div>
       </div>
+      <div class="lang-section">
+        <h3 class="lang-h">${ICONS.globe}<span>Languages &amp; messages</span></h3>
+        <p class="hint" style="margin:0 2px 12px">Pick a second language to show <strong>stacked under</strong> the English text across the app. You can also edit any English message or its translation below.</p>
+        <div class="field" style="max-width:340px"><label>Second language</label>
+          <select class="select" id="d-secondlang">
+            <option value="">None — English only</option>
+            ${LANGUAGES.filter((l) => l.code !== 'en').map((l) => `<option value="${l.code}" ${t.secondLanguage === l.code ? 'selected' : ''}>${l.flag} ${esc(l.name)} — ${esc(l.native)}</option>`).join('')}
+          </select>
+        </div>
+        <div id="ui-tr-wrap"></div>
+      </div>
       <div class="editor-actions">
         <button class="btn btn-ghost btn-sm" id="d-reset">Reset to defaults</button>
         <button class="btn btn-primary btn-sm" id="d-save">${ICONS.check}<span>Save &amp; apply</span></button>
@@ -1706,8 +1717,57 @@ function renderDesignForm() {
   document.getElementById('d-bg-input').addEventListener('change', (e) => onDesignFile(e, 'bg'));
   document.getElementById('d-save').addEventListener('click', saveDesign);
   document.getElementById('d-reset').addEventListener('click', resetDesign);
+  const slSel = document.getElementById('d-secondlang');
+  slSel.addEventListener('change', () => renderUiTranslations(slSel.value));
+  renderUiTranslations(slSel.value);
   renderDesignAssets();
   onDesignChange();
+}
+
+// Build the grouped translation editor: an English "message" field for every
+// UI string, plus a second-language field when one is selected. Pre-filled from
+// the saved admin overrides (THEME.uiStrings) falling back to the shipped
+// catalogue (UI_STRINGS). Uses data-key/data-lang so keys with dots are safe.
+function renderUiTranslations(sl) {
+  const wrap = document.getElementById('ui-tr-wrap');
+  if (!wrap) return;
+  const ov = (adminState.theme && adminState.theme.uiStrings) || {};
+  const slLang = langByCode(sl);
+  const dir = (slLang && slLang.rtl) ? ' dir="rtl"' : '';
+  const cols = sl ? ' two-col' : '';
+  let html = '';
+  for (const g of UI_STRING_GROUPS) {
+    html += `<div class="tr-group"><div class="tr-group-h">${esc(g.label)}</div>`;
+    for (const key of g.keys) {
+      const def = UI_STRINGS[key] || {};
+      const enVal = (ov[key] && ov[key].en) || def.en || '';
+      html += `<div class="tr-row${cols}">
+        <div class="tr-cell"><span class="tr-lang">EN</span>
+          <input class="input ui-tr" data-key="${esc(key)}" data-lang="en" value="${esc(enVal)}"></div>`;
+      if (sl) {
+        const slVal = (ov[key] && ov[key][sl]) || def[sl] || '';
+        html += `<div class="tr-cell"><span class="tr-lang">${esc(String(sl).toUpperCase())}</span>
+          <input class="input ui-tr"${dir} data-key="${esc(key)}" data-lang="${esc(sl)}" value="${esc(slVal)}" placeholder="${esc(def[sl] || 'Translation…')}"></div>`;
+      }
+      html += `</div>`;
+    }
+    html += `</div>`;
+  }
+  wrap.innerHTML = html;
+}
+
+// Collect only the values that DIFFER from the shipped catalogue default, so the
+// saved override map stays small (untouched fields fall back to the defaults).
+function readUiStrings() {
+  const out = {};
+  $all('#ui-tr-wrap .ui-tr').forEach((inp) => {
+    const key = inp.dataset.key;
+    const lang = inp.dataset.lang;
+    const v = inp.value.trim();
+    const def = (UI_STRINGS[key] && UI_STRINGS[key][lang]) || '';
+    if (v && v !== def) { (out[key] = out[key] || {})[lang] = v; }
+  });
+  return out;
 }
 
 function readDesignForm() {
@@ -1723,6 +1783,8 @@ function readDesignForm() {
     logo: designLogo,
     appIcon: designAppIcon,
     background: designBg,
+    secondLanguage: val('d-secondlang'),
+    uiStrings: readUiStrings(),
   };
 }
 
@@ -1810,7 +1872,7 @@ async function saveDesign() {
 async function resetDesign() {
   if (!confirm('Reset all design settings to the defaults?')) return;
   try {
-    await API.put('/theme', { brandColor: '', accentColor: '', bgColor: '', font: 'IBM Plex Sans', headerTitle: '', headerSubtitle: '', logo: '', appIcon: '', background: '' }, true);
+    await API.put('/theme', { brandColor: '', accentColor: '', bgColor: '', font: 'IBM Plex Sans', headerTitle: '', headerSubtitle: '', logo: '', appIcon: '', background: '', secondLanguage: '', uiStrings: {} }, true);
     toast('Reset to defaults — reloading…', 'success');
     setTimeout(() => location.reload(), 700);
   } catch (e) { handleAdminErr(e); }

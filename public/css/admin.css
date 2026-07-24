@@ -165,6 +165,19 @@
 .dp-icon { width: 40px; height: 40px; border-radius: 11px; display: grid; place-items: center; overflow: hidden; flex: none; box-shadow: 0 2px 8px rgba(16,26,46,.18), inset 0 0 0 1px rgba(0,0,0,.05); }
 .dp-icon svg { width: 20px; height: 20px; }
 
+/* ---- languages & messages editor (Design Studio) -------------------------- */
+.lang-section { margin-top: 22px; padding-top: 20px; border-top: 1px solid var(--line); }
+.lang-h { display: flex; align-items: center; gap: 8px; font-size: 1.02rem; font-weight: 700; margin: 0 0 4px; }
+.lang-h svg { width: 18px; height: 18px; color: var(--accent); }
+.tr-group { margin-top: 14px; }
+.tr-group-h { font-size: .72rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); margin: 0 2px 8px; }
+.tr-row { display: grid; grid-template-columns: 1fr; gap: 8px; margin-bottom: 8px; }
+.tr-row.two-col { grid-template-columns: 1fr 1fr; }
+@media (max-width: 640px) { .tr-row.two-col { grid-template-columns: 1fr; } }
+.tr-cell { display: flex; align-items: center; gap: 8px; }
+.tr-lang { flex: none; width: 30px; text-align: center; font-size: .64rem; font-weight: 700; letter-spacing: .04em; color: var(--faint); background: var(--surface-2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 0; }
+.tr-cell .input { flex: 1; }
+
 /* ---- official-language picker (press editor) ------------------------------ */
 .lang-picker { display: flex; flex-wrap: wrap; gap: 8px; }
 .lang-opt {
