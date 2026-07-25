@@ -178,6 +178,28 @@
 .tr-lang { flex: none; width: 30px; text-align: center; font-size: .64rem; font-weight: 700; letter-spacing: .04em; color: var(--faint); background: var(--surface-2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 0; }
 .tr-cell .input { flex: 1; }
 
+/* ---- per-record translations block (content editors) --------------------- */
+.tr-block {
+  margin-top: 16px; padding: 14px 14px 10px;
+  background: var(--surface-2, #f6f8fb); border: 1px dashed var(--line);
+  border-radius: var(--r); display: flex; flex-direction: column; gap: 10px;
+}
+.tr-block-h {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-size: .82rem; font-weight: 700; color: var(--muted);
+}
+.tr-block-h svg { width: 16px; height: 16px; color: var(--accent); }
+.tr-block-h .hint { margin-left: auto; font-weight: 500; font-size: .74rem; }
+.tr-field { display: flex; flex-direction: column; gap: 4px; }
+.tr-field label { font-size: .72rem; font-weight: 600; color: var(--faint); letter-spacing: .04em; text-transform: uppercase; }
+.tr-block-off {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 12px 14px; background: var(--surface-2, #f6f8fb);
+  border: 1px dashed var(--line); border-radius: var(--r);
+  margin-top: 16px; font-size: .82rem; color: var(--muted);
+}
+.tr-block-off svg { width: 18px; height: 18px; color: var(--accent); flex: none; margin-top: 1px; }
+
 /* ---- official-language picker (press editor) ------------------------------ */
 .lang-picker { display: flex; flex-wrap: wrap; gap: 8px; }
 .lang-opt {

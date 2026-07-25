@@ -864,9 +864,9 @@ async function renderPress() {
       html += `<div class="pc">
         <div class="pc-time">${esc(pc.time || '—')}</div>
         <div class="pc-main">
-          <div class="pc-team">${esc(pc.team)}</div>
-          <div class="pc-meta">${esc(pc.room || '')}</div>
-          ${pc.note ? `<div class="pc-note">${esc(pc.note)}</div>` : ''}
+          <div class="pc-team">${bi(pc, 'team')}</div>
+          <div class="pc-meta">${bi(pc, 'room')}</div>
+          ${pc.note ? `<div class="pc-note">${bi(pc, 'note')}</div>` : ''}
           ${langChips(pc.languages)}
         </div>
         <span class="badge ${badge}"><span class="dot"></span>${esc(pc.status)}</span>
@@ -901,8 +901,8 @@ async function renderNews(title, sub) {
         ${n.pinned ? `<span class="badge badge-amber">Pinned</span>` : ''}
         <span class="news-time" style="margin-left:auto">${esc(relTime(n.timestamp))}</span>
       </div>
-      <div class="news-title">${esc(n.title)}</div>
-      <div class="news-body">${esc(n.body)}</div>
+      <div class="news-title">${bi(n, 'title')}</div>
+      <div class="news-body">${bi(n, 'body')}</div>
       ${attachmentsHtml(n)}
     </div>`;
   }
@@ -1066,15 +1066,15 @@ async function renderTransport() {
     for (const r of routes) {
       const badge = r.type === 'Stadium' ? 'badge-blue' : 'badge-green';
       html += `<div class="card route-card">
-        <div class="route-head"><span class="route-name">${esc(r.route)}</span><span class="badge ${badge}">${esc(r.type)}</span></div>
-        <div class="route-path"><span class="stop">${esc(r.from)}</span><span class="arrow">${ICONS.arrow}</span><span class="stop">${esc(r.to)}</span></div>
-        <div class="route-freq">${ICONS.refresh}${esc(r.frequency)}</div>
+        <div class="route-head"><span class="route-name">${bi(r, 'route')}</span><span class="badge ${badge}">${esc(r.type)}</span></div>
+        <div class="route-path"><span class="stop">${bi(r, 'from')}</span><span class="arrow">${ICONS.arrow}</span><span class="stop">${bi(r, 'to')}</span></div>
+        <div class="route-freq">${ICONS.refresh}${bi(r, 'frequency')}</div>
         <div class="route-stats">
           <div class="route-stat"><div class="k">First</div><div class="v">${esc(r.firstDeparture)}</div></div>
           <div class="route-stat"><div class="k">Last</div><div class="v">${esc(r.lastDeparture)}</div></div>
           <div class="route-stat"><div class="k">Duration</div><div class="v">${esc(r.duration || '—')}</div></div>
         </div>
-        ${r.notes ? `<div class="route-notes">${esc(r.notes)}</div>` : ''}
+        ${r.notes ? `<div class="route-notes">${bi(r, 'notes')}</div>` : ''}
       </div>`;
     }
     html += '</div>';

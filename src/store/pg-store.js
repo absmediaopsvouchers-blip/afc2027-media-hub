@@ -101,6 +101,7 @@ async function migrate() {
       attachments TEXT NOT NULL DEFAULT '[]'
     );
     ALTER TABLE news ADD COLUMN IF NOT EXISTS attachments TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE news ADD COLUMN IF NOT EXISTS translations TEXT NOT NULL DEFAULT '{}';
     CREATE TABLE IF NOT EXISTS press_conferences (
       id     TEXT PRIMARY KEY,
       date   TEXT,
@@ -111,6 +112,7 @@ async function migrate() {
       note   TEXT
     );
     ALTER TABLE press_conferences ADD COLUMN IF NOT EXISTS languages TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE press_conferences ADD COLUMN IF NOT EXISTS translations TEXT NOT NULL DEFAULT '{}';
     CREATE TABLE IF NOT EXISTS transport (
       id              TEXT PRIMARY KEY,
       route           TEXT,
@@ -123,6 +125,7 @@ async function migrate() {
       duration        TEXT,
       notes           TEXT
     );
+    ALTER TABLE transport ADD COLUMN IF NOT EXISTS translations TEXT NOT NULL DEFAULT '{}';
     CREATE TABLE IF NOT EXISTS categories (
       id    TEXT PRIMARY KEY,
       name  TEXT NOT NULL,
@@ -249,17 +252,24 @@ function toUser(r) {
   return r ? { email: r.email, accreditationNumber: r.accreditation_number, createdAt: iso(r.created_at) } : null;
 }
 
+/** Parse a `translations` TEXT column back to an object; {} on missing/bad. */
+function parseTr(raw) {
+  if (!raw) return {};
+  try { const v = JSON.parse(raw); return (v && typeof v === 'object' && !Array.isArray(v)) ? v : {}; }
+  catch (e) { return {}; }
+}
+
 function toNews(r) {
   let attachments = [];
   try { attachments = r.attachments ? JSON.parse(r.attachments) : []; } catch (e) { attachments = []; }
-  return { id: r.id, title: r.title, body: r.body, category: r.category, pinned: r.pinned, timestamp: iso(r.timestamp), attachments };
+  return { id: r.id, title: r.title, body: r.body, category: r.category, pinned: r.pinned, timestamp: iso(r.timestamp), attachments, translations: parseTr(r.translations) };
 }
 
 function toTransport(r) {
   return {
     id: r.id, route: r.route, type: r.type, from: r.from, to: r.to,
     frequency: r.frequency, firstDeparture: r.first_departure, lastDeparture: r.last_departure,
-    duration: r.duration, notes: r.notes,
+    duration: r.duration, notes: r.notes, translations: parseTr(r.translations),
   };
 }
 
@@ -405,16 +415,17 @@ async function listNews() {
 }
 
 async function createNews(item) {
-  await q('INSERT INTO news (id, title, body, category, pinned, timestamp, attachments) VALUES ($1,$2,$3,$4,$5,$6,$7)', [
-    item.id, item.title, item.body, item.category, item.pinned, item.timestamp, JSON.stringify(item.attachments || []),
+  await q('INSERT INTO news (id, title, body, category, pinned, timestamp, attachments, translations) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [
+    item.id, item.title, item.body, item.category, item.pinned, item.timestamp, JSON.stringify(item.attachments || []), JSON.stringify(item.translations || {}),
   ]);
   return item;
 }
 
 async function updateNews(id, fields) {
-  // attachments is stored as JSON text — serialize it if present.
+  // attachments and translations are stored as JSON text — serialize if present.
   if (fields.attachments !== undefined) fields = { ...fields, attachments: JSON.stringify(fields.attachments) };
-  const allowed = ['title', 'body', 'category', 'pinned', 'attachments'];
+  if (fields.translations !== undefined) fields = { ...fields, translations: JSON.stringify(fields.translations) };
+  const allowed = ['title', 'body', 'category', 'pinned', 'attachments', 'translations'];
   const sets = [];
   const vals = [];
   for (const f of allowed) {
@@ -442,7 +453,7 @@ async function deleteNews(id) {
 function pressRow(r) {
   let languages = [];
   try { languages = r.languages ? JSON.parse(r.languages) : []; } catch (e) { languages = []; }
-  return { ...r, languages };
+  return { ...r, languages, translations: parseTr(r.translations) };
 }
 
 async function listPress() {
@@ -451,16 +462,17 @@ async function listPress() {
 }
 
 async function createPress(item) {
-  await q('INSERT INTO press_conferences (id, date, time, team, room, status, note, languages) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [
-    item.id, item.date, item.time, item.team, item.room, item.status, item.note, JSON.stringify(item.languages || []),
+  await q('INSERT INTO press_conferences (id, date, time, team, room, status, note, languages, translations) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)', [
+    item.id, item.date, item.time, item.team, item.room, item.status, item.note, JSON.stringify(item.languages || []), JSON.stringify(item.translations || {}),
   ]);
   return item;
 }
 
 async function updatePress(id, fields) {
-  // languages is stored as JSON text — serialize it if present.
+  // languages / translations are stored as JSON text — serialize if present.
   if (fields.languages !== undefined) fields = { ...fields, languages: JSON.stringify(fields.languages) };
-  const allowed = ['date', 'time', 'team', 'room', 'status', 'note', 'languages'];
+  if (fields.translations !== undefined) fields = { ...fields, translations: JSON.stringify(fields.translations) };
+  const allowed = ['date', 'time', 'team', 'room', 'status', 'note', 'languages', 'translations'];
   const sets = [];
   const vals = [];
   for (const f of allowed) {
@@ -492,17 +504,20 @@ async function listTransport() {
 
 async function createTransport(item) {
   await q(
-    'INSERT INTO transport (id, route, type, "from", "to", frequency, first_departure, last_departure, duration, notes) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
-    [item.id, item.route, item.type, item.from, item.to, item.frequency, item.firstDeparture, item.lastDeparture, item.duration, item.notes]
+    'INSERT INTO transport (id, route, type, "from", "to", frequency, first_departure, last_departure, duration, notes, translations) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
+    [item.id, item.route, item.type, item.from, item.to, item.frequency, item.firstDeparture, item.lastDeparture, item.duration, item.notes, JSON.stringify(item.translations || {})]
   );
   return item;
 }
 
 async function updateTransport(id, fields) {
+  // translations is stored as JSON text — serialize if present.
+  if (fields.translations !== undefined) fields = { ...fields, translations: JSON.stringify(fields.translations) };
   // Maps JS field -> SQL column (quoting reserved words, snake_casing the rest).
   const colMap = {
     route: 'route', type: 'type', from: '"from"', to: '"to"', frequency: 'frequency',
     firstDeparture: 'first_departure', lastDeparture: 'last_departure', duration: 'duration', notes: 'notes',
+    translations: 'translations',
   };
   const sets = [];
   const vals = [];

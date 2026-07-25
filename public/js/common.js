@@ -323,6 +323,27 @@ function biLabel(primaryText, key) { return _stack(primaryText, key); }
 /** Plain primary text (no markup) — for attributes / aria / titles. */
 function tText(key) { return tPrimary(key); }
 
+/**
+ * Bilingual stacked HTML for a single field on a content record (news item,
+ * press conference, transport route). Returns the English value on top and,
+ * when the admin has picked a second language AND supplied a translation for
+ * this record.field, that translation stacked underneath — mirroring the
+ * fixed-string layout. Falls back to a plain escaped English value in every
+ * other case, so any call site is safe to switch from esc(record.field) to
+ * bi(record, 'field') without regressions.
+ */
+function bi(record, field) {
+  const primary = String((record && record[field]) || '');
+  const sl = secondLang();
+  if (!sl || !record || !record.translations) return esc(primary);
+  const langBucket = record.translations[sl];
+  const sec = (langBucket && typeof langBucket[field] === 'string') ? langBucket[field].trim() : '';
+  if (!sec) return esc(primary);
+  const l = langByCode(sl);
+  const dir = (l && l.rtl) ? ' dir="rtl"' : '';
+  return `<span class="i18n-primary">${esc(primary)}</span><span class="i18n-secondary"${dir}>${esc(sec)}</span>`;
+}
+
 /* ---- toast ---------------------------------------------------------------- */
 
 function toast(msg, type) {

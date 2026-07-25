@@ -57,6 +57,61 @@ function loadingHtml() { return `<div class="loading"><div class="spinner"></div
 function errorHtml(msg) { return `<div class="alert alert-error">${ICONS.alert}<div>${esc(msg)}</div></div>`; }
 function val(id) { const el = document.getElementById(id); return el ? el.value : ''; }
 
+/**
+ * Render a "Translations (2nd language)" block for a content editor.
+ *   prefix — DOM id namespace unique per editor, e.g. 'ne-tr' / 'pe-tr' / 'te-tr'
+ *   fields — [{key, label, multiline}] — text fields on the record that can be
+ *            translated. The keys map into record.translations[lang][key].
+ *   item   — the record being edited (may have .translations preloaded); '' if new.
+ *
+ * When the admin has picked a second language in Design Studio → Languages,
+ * we surface one input per translatable field, pre-filled from
+ * item.translations[secondLang]. When no second language is set, we render a
+ * short hint pointing the admin at Design Studio (so they know translations
+ * exist as a feature, but there's nowhere to type until they enable one).
+ *
+ * Reader: `readTranslationsBlock(prefix, fields)` — returns the payload shape
+ * { [lang]: { [field]: text } } (or {}) suitable for POST/PUT bodies.
+ */
+function translationsBlock(prefix, fields, item) {
+  const sl = (typeof THEME === 'object' && THEME && THEME.secondLanguage) || '';
+  if (!sl) {
+    return `<div class="tr-block tr-block-off">${ICONS.globe}
+      <div><strong>Translations</strong> — enable a second language in Design Studio → Languages &amp; messages to add translations to this item.</div></div>`;
+  }
+  const langMeta = LANGUAGES.find((l) => l.code === sl);
+  const langName = langMeta ? langMeta.name : sl.toUpperCase();
+  const flag = langMeta ? langMeta.flag : '';
+  const dir = (langMeta && langMeta.rtl) ? ' dir="rtl"' : '';
+  const bucket = (item && item.translations && item.translations[sl]) || {};
+  const rows = fields.map((f) => {
+    const v = esc(bucket[f.key] || '');
+    const id = `${prefix}-${sl}-${f.key}`;
+    const input = f.multiline
+      ? `<textarea class="textarea"${dir} id="${id}" data-tr-key="${esc(f.key)}" placeholder="${esc(f.label)} — ${esc(langName)}">${v}</textarea>`
+      : `<input class="input"${dir} id="${id}" data-tr-key="${esc(f.key)}" value="${v}" placeholder="${esc(f.label)} — ${esc(langName)}">`;
+    return `<div class="tr-field"><label>${esc(f.label)}</label>${input}</div>`;
+  }).join('');
+  return `<div class="tr-block" data-tr-prefix="${esc(prefix)}" data-tr-lang="${esc(sl)}">
+    <div class="tr-block-h">${ICONS.globe}<span>Translations · ${flag} <strong>${esc(langName)}</strong></span>
+      <span class="hint">Leave blank to skip a field.</span></div>
+    ${rows}
+  </div>`;
+}
+
+/** Collect translated values keyed by field into { [secondLanguage]: {...} } (or {}). */
+function readTranslationsBlock(prefix) {
+  const block = document.querySelector(`.tr-block[data-tr-prefix="${prefix}"]`);
+  if (!block) return {};
+  const lang = block.dataset.trLang;
+  const out = {};
+  block.querySelectorAll('[data-tr-key]').forEach((inp) => {
+    const v = inp.value.trim();
+    if (v) out[inp.dataset.trKey] = v;
+  });
+  return Object.keys(out).length ? { [lang]: out } : {};
+}
+
 /* ---- shell ---------------------------------------------------------------- */
 
 function init() {
@@ -857,6 +912,10 @@ function openNewsEditor(item) {
           </label>
         </div>
       </div>
+      ${translationsBlock('ne-tr', [
+        { key: 'title', label: 'Title', multiline: false },
+        { key: 'body',  label: 'Body',  multiline: true },
+      ], it)}
       <div class="editor-actions">
         <button class="btn btn-ghost btn-sm" id="ne-cancel">Cancel</button>
         <button class="btn btn-primary btn-sm" id="ne-save">${ICONS.check}<span>${item ? 'Save changes' : 'Publish update'}</span></button>
@@ -877,6 +936,7 @@ async function saveNews(id) {
     category: val('ne-cat'),
     pinned: document.getElementById('ne-pin').checked,
     attachments: neAttachments,
+    translations: readTranslationsBlock('ne-tr'),
   };
   if (!payload.title) { toast('Please enter a title.', 'error'); return; }
   try {
@@ -978,6 +1038,11 @@ function openPressEditor(item) {
             <span class="lang-flag">${l.flag}</span><span class="lang-opt-name">${esc(l.name)}</span>
           </label>`).join('')}</div>
       </div>
+      ${translationsBlock('pe-tr', [
+        { key: 'team',  label: 'Team / organisation', multiline: false },
+        { key: 'room',  label: 'Room',                multiline: false },
+        { key: 'note',  label: 'Notes',               multiline: true  },
+      ], it)}
       <div class="editor-actions">
         <button class="btn btn-ghost btn-sm" id="pe-cancel">Cancel</button>
         <button class="btn btn-primary btn-sm" id="pe-save">${ICONS.check}<span>${item ? 'Save changes' : 'Add conference'}</span></button>
@@ -1002,6 +1067,7 @@ async function savePress(id) {
     status: val('pe-status'),
     note: val('pe-note').trim(),
     languages: $all('#pe-langs input:checked').map((c) => c.value),
+    translations: readTranslationsBlock('pe-tr'),
   };
   if (!payload.team) { toast('Please enter a team / organisation.', 'error'); return; }
   if (!payload.date || !payload.time) { toast('Please set a date and time.', 'error'); return; }
@@ -1092,6 +1158,13 @@ function openTransportEditor(item) {
       </div>
       <div class="field"><label>Duration</label><input class="input" id="tr-duration" value="${esc(it.duration)}" placeholder="~25 min"></div>
       <div class="field"><label>Notes</label><textarea class="textarea" id="tr-notes" placeholder="Boarding bay, advisories…">${esc(it.notes)}</textarea></div>
+      ${translationsBlock('te-tr', [
+        { key: 'route',     label: 'Route name',   multiline: false },
+        { key: 'from',      label: 'From',         multiline: false },
+        { key: 'to',        label: 'To',           multiline: false },
+        { key: 'frequency', label: 'Frequency',    multiline: false },
+        { key: 'notes',     label: 'Notes',        multiline: true  },
+      ], it)}
       <div class="editor-actions">
         <button class="btn btn-ghost btn-sm" id="tr-cancel">Cancel</button>
         <button class="btn btn-primary btn-sm" id="tr-save">${ICONS.check}<span>${item ? 'Save changes' : 'Add route'}</span></button>
@@ -1114,6 +1187,7 @@ async function saveTransport(id) {
     lastDeparture: val('tr-last').trim(),
     duration: val('tr-duration').trim(),
     notes: val('tr-notes').trim(),
+    translations: readTranslationsBlock('te-tr'),
   };
   if (!payload.route && !payload.to) { toast('Enter a destination or a route name.', 'error'); return; }
   try {

@@ -62,9 +62,9 @@ async function init() {
   voucherSchema.index({ email: 1, locationId: 1, date: 1, mealType: 1 }, { unique: true });
   const Voucher = model('Voucher', voucherSchema);
 
-  const News = model('News', new Schema({ id: { type: String, unique: true }, title: String, body: String, category: String, pinned: Boolean, timestamp: String, attachments: { type: Array, default: [] } }, opts));
-  const Press = model('Press', new Schema({ id: { type: String, unique: true }, date: String, time: String, team: String, room: String, status: String, note: String, languages: { type: Array, default: [] } }, opts));
-  const Transport = model('Transport', new Schema({ id: { type: String, unique: true }, route: String, type: String, from: String, to: String, frequency: String, firstDeparture: String, lastDeparture: String, duration: String, notes: String }, opts));
+  const News = model('News', new Schema({ id: { type: String, unique: true }, title: String, body: String, category: String, pinned: Boolean, timestamp: String, attachments: { type: Array, default: [] }, translations: { type: Object, default: {} } }, opts));
+  const Press = model('Press', new Schema({ id: { type: String, unique: true }, date: String, time: String, team: String, room: String, status: String, note: String, languages: { type: Array, default: [] }, translations: { type: Object, default: {} } }, opts));
+  const Transport = model('Transport', new Schema({ id: { type: String, unique: true }, route: String, type: String, from: String, to: String, frequency: String, firstDeparture: String, lastDeparture: String, duration: String, notes: String, translations: { type: Object, default: {} } }, opts));
   const Category = model('Category', new Schema({ id: { type: String, unique: true }, name: String, color: String }, opts));
   const Settings = model('Settings', new Schema({ key: { type: String, unique: true }, data: { type: Object, default: {} } }, opts));
   const Tab = model('Tab', new Schema({ id: { type: String, unique: true }, title: String, route: String, content_type: String, content: String, order: Number, permissions: String, iconName: { type: String, default: '' } }, opts));
@@ -239,7 +239,7 @@ async function createNews(item) {
 }
 
 async function updateNews(id, fields) {
-  const allowed = pick(fields, ['title', 'body', 'category', 'pinned', 'attachments']);
+  const allowed = pick(fields, ['title', 'body', 'category', 'pinned', 'attachments', 'translations']);
   return strip(await models.News.findOneAndUpdate({ id }, { $set: allowed }, { new: true }).lean());
 }
 
@@ -260,7 +260,7 @@ async function createPress(item) {
 }
 
 async function updatePress(id, fields) {
-  const allowed = pick(fields, ['date', 'time', 'team', 'room', 'status', 'note', 'languages']);
+  const allowed = pick(fields, ['date', 'time', 'team', 'room', 'status', 'note', 'languages', 'translations']);
   return strip(await models.Press.findOneAndUpdate({ id }, { $set: allowed }, { new: true }).lean());
 }
 
@@ -281,7 +281,7 @@ async function createTransport(item) {
 }
 
 async function updateTransport(id, fields) {
-  const allowed = pick(fields, ['route', 'type', 'from', 'to', 'frequency', 'firstDeparture', 'lastDeparture', 'duration', 'notes']);
+  const allowed = pick(fields, ['route', 'type', 'from', 'to', 'frequency', 'firstDeparture', 'lastDeparture', 'duration', 'notes', 'translations']);
   return strip(await models.Transport.findOneAndUpdate({ id }, { $set: allowed }, { new: true }).lean());
 }
 

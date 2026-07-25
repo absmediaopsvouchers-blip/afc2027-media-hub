@@ -47,23 +47,26 @@ CREATE INDEX IF NOT EXISTS idx_vouchers_date  ON vouchers (date);
 CREATE INDEX IF NOT EXISTS idx_vouchers_email ON vouchers (email);
 
 CREATE TABLE IF NOT EXISTS news (
-  id        TEXT PRIMARY KEY,
-  title     TEXT NOT NULL,
-  body      TEXT,
-  category  TEXT,
-  pinned    BOOLEAN NOT NULL DEFAULT false,
-  timestamp TIMESTAMPTZ NOT NULL DEFAULT now()
+  id           TEXT PRIMARY KEY,
+  title        TEXT NOT NULL,
+  body         TEXT,
+  category     TEXT,
+  pinned       BOOLEAN NOT NULL DEFAULT false,
+  timestamp    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  attachments  TEXT NOT NULL DEFAULT '[]',   -- JSON array of {name,type,dataUrl}
+  translations TEXT NOT NULL DEFAULT '{}'    -- JSON { lang: { title, body } }
 );
 
 CREATE TABLE IF NOT EXISTS press_conferences (
-  id        TEXT PRIMARY KEY,
-  date      TEXT,
-  time      TEXT,
-  team      TEXT,
-  room      TEXT,
-  status    TEXT,
-  note      TEXT,
-  languages TEXT NOT NULL DEFAULT '[]'   -- JSON array of ISO language codes, e.g. ["ar","en"]
+  id           TEXT PRIMARY KEY,
+  date         TEXT,
+  time         TEXT,
+  team         TEXT,
+  room         TEXT,
+  status       TEXT,
+  note         TEXT,
+  languages    TEXT NOT NULL DEFAULT '[]',  -- JSON array of ISO language codes, e.g. ["ar","en"]
+  translations TEXT NOT NULL DEFAULT '{}'   -- JSON { lang: { team, room, note } }
 );
 
 CREATE TABLE IF NOT EXISTS transport (
@@ -76,7 +79,8 @@ CREATE TABLE IF NOT EXISTS transport (
   first_departure TEXT,
   last_departure  TEXT,
   duration        TEXT,
-  notes           TEXT
+  notes           TEXT,
+  translations    TEXT NOT NULL DEFAULT '{}'   -- JSON { lang: { route, from, to, frequency, notes } }
 );
 
 -- Web Push (VAPID) subscriptions registered by client-app browsers.

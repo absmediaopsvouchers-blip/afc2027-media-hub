@@ -1076,6 +1076,7 @@ router.post('/news', requireAdmin, wrap(async (req, res) => {
     pinned: !!req.body.pinned,
     timestamp: new Date().toISOString(),
     attachments: att.attachments,
+    translations: sanitizeTranslations(req.body.translations, ['title', 'body']),
   };
   await store.createNews(item);
   // Notify subscribed browsers. Best-effort — a broadcast failure never blocks
@@ -1096,6 +1097,7 @@ router.put('/news/:id', requireAdmin, wrap(async (req, res) => {
     if (!att.ok) return res.status(400).json({ error: att.error });
     fields.attachments = att.attachments;
   }
+  if (req.body.translations !== undefined) fields.translations = sanitizeTranslations(req.body.translations, ['title', 'body']);
   const updated = await store.updateNews(req.params.id, fields);
   if (!updated) return res.status(404).json({ error: 'News item not found.' });
   res.json(updated);
@@ -1151,6 +1153,30 @@ router.put('/theme', requireAdmin, wrap(async (req, res) => {
 // Normalise a submitted list of official-language codes to a deduped array of
 // lowercase 2-letter ISO codes (e.g. ['ar','en','ja']). Accepts an array or a
 // comma-separated string; caps at 8 so a record can't carry an unbounded list.
+// Normalise a submitted { lang: { field: text } } translations map for a
+// content record (news / press / transport). Silently drops unknown fields and
+// bad shapes so the client can trust the structure. `allowedFields` is the
+// per-model list of translatable properties; values are trimmed + length-capped.
+function sanitizeTranslations(raw, allowedFields) {
+  if (raw == null || raw === '') return {};
+  if (typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const lang of Object.keys(raw)) {
+    if (!/^[a-z]{2}$/.test(lang)) continue;
+    const entry = raw[lang];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const fields = {};
+    for (const f of allowedFields) {
+      if (entry[f] === undefined) continue;
+      const v = String(entry[f] == null ? '' : entry[f]).slice(0, 4000).trim();
+      if (v) fields[f] = v;
+    }
+    if (Object.keys(fields).length) out[lang] = fields;
+    if (Object.keys(out).length >= 8) break; // cap languages per record
+  }
+  return out;
+}
+
 function sanitizeLangCodes(raw) {
   let arr = raw;
   if (typeof raw === 'string') arr = raw.split(',');
@@ -1174,6 +1200,7 @@ router.post('/press-conferences', requireAdmin, wrap(async (req, res) => {
     status: String(req.body.status || 'Scheduled').trim(),
     note: String(req.body.note || '').trim(),
     languages: sanitizeLangCodes(req.body.languages),
+    translations: sanitizeTranslations(req.body.translations, ['note', 'team', 'room']),
   };
   await store.createPress(item);
   res.status(201).json(item);
@@ -1185,6 +1212,7 @@ router.put('/press-conferences/:id', requireAdmin, wrap(async (req, res) => {
     if (req.body[f] !== undefined) fields[f] = String(req.body[f]).trim();
   }
   if (req.body.languages !== undefined) fields.languages = sanitizeLangCodes(req.body.languages);
+  if (req.body.translations !== undefined) fields.translations = sanitizeTranslations(req.body.translations, ['note', 'team', 'room']);
   const updated = await store.updatePress(req.params.id, fields);
   if (!updated) return res.status(404).json({ error: 'Press conference not found.' });
   res.json(updated);
@@ -1216,6 +1244,7 @@ router.post('/transport', requireAdmin, wrap(async (req, res) => {
     lastDeparture: String(req.body.lastDeparture || '').trim(),
     duration: String(req.body.duration || '').trim(),
     notes: String(req.body.notes || '').trim(),
+    translations: sanitizeTranslations(req.body.translations, ['route', 'from', 'to', 'frequency', 'notes']),
   };
   await store.createTransport(item);
   res.status(201).json(item);
@@ -1233,6 +1262,7 @@ router.put('/transport/:id', requireAdmin, wrap(async (req, res) => {
     }
     fields.type = type;
   }
+  if (req.body.translations !== undefined) fields.translations = sanitizeTranslations(req.body.translations, ['route', 'from', 'to', 'frequency', 'notes']);
   const updated = await store.updateTransport(req.params.id, fields);
   if (!updated) return res.status(404).json({ error: 'Shuttle route not found.' });
   res.json(updated);
