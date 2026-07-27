@@ -233,27 +233,27 @@ async function renderOverview() {
       <div class="head-actions">
         <span class="refresh-flag"><span class="dot"></span>Auto-refreshing every 5s</span>
         <a class="btn btn-ghost btn-sm" href="/share" target="_blank" rel="noopener">${ICONS.scan}<span>Share QR</span></a>
-        <button class="btn btn-ghost btn-sm" id="ov-export">${ICONS.download}<span>Export CSV</span></button>
+        <button class="btn btn-ghost btn-sm" id="ov-export">${ICONS.download}<span>Export Excel</span></button>
       </div>
     </div>
     <div id="ov-body">${loadingHtml()}</div>`;
-  document.getElementById('ov-export').addEventListener('click', exportCsv);
+  document.getElementById('ov-export').addEventListener('click', exportXlsx);
   await refreshOverview();
   startPolling();
 }
 
-async function exportCsv() {
+async function exportXlsx() {
   // Fetch with the admin key in a header (R-6 — never in the URL), then save the
-  // returned CSV as a Blob download.
-  toast('Exporting voucher log…', 'success');
+  // returned styled workbook as a Blob download.
+  toast('Building Excel workbook…', 'success');
   try {
-    const res = await fetch('/api/admin/export.csv', { headers: { 'x-admin-key': Admin.key() } });
+    const res = await fetch('/api/admin/export.xlsx', { headers: { 'x-admin-key': Admin.key() } });
     if (!res.ok) throw new Error(`Export failed (${res.status})`);
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `voucher-log-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `afc2027-meal-vouchers-${new Date().toISOString().slice(0, 10)}.xlsx`;
     document.body.appendChild(a);
     a.click();
     a.remove();

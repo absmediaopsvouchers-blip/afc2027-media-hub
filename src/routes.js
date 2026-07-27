@@ -47,6 +47,7 @@ const push = require('./push');
 const meoAuth = require('./meo-auth');
 const { allowedMeals, checkEligibility, STATUS, LOCATION_TYPES } = require('./rules');
 const { eventTimezone, todayInTz } = require('./time');
+const { buildVoucherWorkbook } = require('./xlsx-export');
 
 // Exact copy the UI shows (and the closed-loop spec mandates) when an email is
 // not in the MEO accreditation roster.
@@ -1018,6 +1019,25 @@ router.get('/admin/export.csv', requireAdmin, wrap(async (req, res) => {
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="afc2027-vouchers-${today}.csv"`);
   res.send('﻿' + lines.join('\r\n')); // BOM for Excel compatibility
+}));
+
+// ---- Excel export (executive-styled .xlsx) ----------------------------------
+
+router.get('/admin/export.xlsx', requireAdmin, wrap(async (req, res) => {
+  const today = todayInTz();
+  await store.expireStale(today);
+  const vouchers = (await store.listVouchers()).sort((a, b) =>
+    String(a.issuedAt).localeCompare(String(b.issuedAt))
+  );
+
+  const wb = buildVoucherWorkbook(vouchers, { generatedOn: new Date().toISOString() });
+  res.setHeader(
+    'Content-Type',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  );
+  res.setHeader('Content-Disposition', `attachment; filename="afc2027-vouchers-${today}.xlsx"`);
+  await wb.xlsx.write(res);
+  res.end();
 }));
 
 // ---- Venue Manager (CMS) ----------------------------------------------------
