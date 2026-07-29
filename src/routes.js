@@ -1158,6 +1158,62 @@ router.delete('/categories/:id', requireAdmin, wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// ---- Teams (master list) ----------------------------------------------------
+
+router.get('/teams', wrap(async (req, res) => {
+  res.json(await store.listTeams());
+}));
+
+router.post('/teams', requireAdmin, wrap(async (req, res) => {
+  const name = String(req.body.name || '').trim();
+  if (!name) return res.status(400).json({ error: 'Please enter a team name.' });
+  const item = { id: uid('TEAM'), name };
+  await store.createTeam(item);
+  res.status(201).json(item);
+}));
+
+router.put('/teams/:id', requireAdmin, wrap(async (req, res) => {
+  const fields = {};
+  if (req.body.name !== undefined) fields.name = String(req.body.name).trim();
+  const updated = await store.updateTeam(req.params.id, fields);
+  if (!updated) return res.status(404).json({ error: 'Team not found.' });
+  res.json(updated);
+}));
+
+router.delete('/teams/:id', requireAdmin, wrap(async (req, res) => {
+  const ok = await store.deleteTeam(req.params.id);
+  if (!ok) return res.status(404).json({ error: 'Team not found.' });
+  res.json({ ok: true });
+}));
+
+// ---- PC Rooms (master list) -------------------------------------------------
+
+router.get('/rooms', wrap(async (req, res) => {
+  res.json(await store.listRooms());
+}));
+
+router.post('/rooms', requireAdmin, wrap(async (req, res) => {
+  const name = String(req.body.name || '').trim();
+  if (!name) return res.status(400).json({ error: 'Please enter a room name.' });
+  const item = { id: uid('ROOM'), name };
+  await store.createRoom(item);
+  res.status(201).json(item);
+}));
+
+router.put('/rooms/:id', requireAdmin, wrap(async (req, res) => {
+  const fields = {};
+  if (req.body.name !== undefined) fields.name = String(req.body.name).trim();
+  const updated = await store.updateRoom(req.params.id, fields);
+  if (!updated) return res.status(404).json({ error: 'Room not found.' });
+  res.json(updated);
+}));
+
+router.delete('/rooms/:id', requireAdmin, wrap(async (req, res) => {
+  const ok = await store.deleteRoom(req.params.id);
+  if (!ok) return res.status(404).json({ error: 'Room not found.' });
+  res.json({ ok: true });
+}));
+
 // ---- Theme / Design ---------------------------------------------------------
 
 router.put('/theme', requireAdmin, wrap(async (req, res) => {

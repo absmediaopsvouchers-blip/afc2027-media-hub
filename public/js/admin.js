@@ -16,6 +16,8 @@ const ADMIN_TABS = [
   { id: 'venues', label: 'Venues' },
   { id: 'news', label: 'News' },
   { id: 'categories', label: 'Categories' },
+  { id: 'teams', label: 'Teams' },
+  { id: 'rooms', label: 'PC Rooms' },
   { id: 'press', label: 'Press' },
   { id: 'transport', label: 'Transport' },
   { id: 'apptabs', label: 'App Tabs' },
@@ -44,6 +46,8 @@ const adminState = {
   venues: [],
   transport: [],
   categories: [],
+  teams: [],
+  rooms: [],
   appTabs: [],
   theme: null,
   pollTimer: null,
@@ -205,6 +209,8 @@ function renderPanel() {
   if (adminState.tab === 'venues') return renderVenuesMgr();
   if (adminState.tab === 'news') return renderNewsMgr();
   if (adminState.tab === 'categories') return renderCategoriesMgr();
+  if (adminState.tab === 'teams') return renderNameMasterMgr('teams');
+  if (adminState.tab === 'rooms') return renderNameMasterMgr('rooms');
   if (adminState.tab === 'press') return renderPressMgr();
   if (adminState.tab === 'transport') return renderTransportMgr();
   if (adminState.tab === 'apptabs') return renderAppTabsMgr();
@@ -973,6 +979,9 @@ async function renderPressMgr() {
     <div id="pc-editor"></div>
     <div class="card" id="pc-list">${loadingHtml()}</div>`;
   document.getElementById('pc-add').addEventListener('click', () => openPressEditor(null));
+  // Load the Team + Room master lists so the editor's dropdowns are populated.
+  try { adminState.teams = await API.get('/teams'); } catch (e) { /* editor falls back to legacy value */ }
+  try { adminState.rooms = await API.get('/rooms'); } catch (e) { /* editor falls back to legacy value */ }
   await loadPress();
 }
 
@@ -1022,10 +1031,10 @@ function openPressEditor(item) {
         <div class="field"><label>Time</label><input class="input" id="pe-time" type="time" value="${esc(it.time)}"></div>
       </div>
       <div class="field"><label>Team / organisation</label>
-        <input class="input" id="pe-team" value="${esc(it.team)}" placeholder="e.g. Japan"></div>
+        <select class="select" id="pe-team">${masterOptions(adminState.teams, it.team, '— Select team —')}</select></div>
       <div class="row2">
         <div class="field"><label>Room</label>
-          <select class="select" id="pe-room">${PC_ROOMS.map((r) => `<option ${r === it.room ? 'selected' : ''}>${r}</option>`).join('')}</select></div>
+          <select class="select" id="pe-room">${masterOptions(adminState.rooms, it.room)}</select></div>
         <div class="field"><label>Status</label>
           <select class="select" id="pe-status">${PC_STATUS.map((s) => `<option ${s === it.status ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
       </div>
@@ -1305,6 +1314,111 @@ async function saveCategory(id) {
 async function deleteCategory(id) {
   if (!confirm('Delete this category? Existing news keeps its label but loses the colour.')) return;
   try { await API.del('/categories/' + id, true); toast('Category deleted.', 'success'); await loadCategoriesAdmin(); }
+  catch (e) { handleAdminErr(e); }
+}
+
+/* =============================================================================
+   TEAMS & PC ROOMS — simple name-only master lists (feed the Press editor)
+   ========================================================================== */
+
+const NAME_MASTERS = {
+  teams: { title: 'Team manager', add: 'Add team', endpoint: '/teams', state: 'teams', ph: 'e.g. Japan',
+    note: 'Teams populate the <strong>Team</strong> dropdown in the Press Conference editor.' },
+  rooms: { title: 'PC Room manager', add: 'Add room', endpoint: '/rooms', state: 'rooms', ph: 'e.g. PC Room 3',
+    note: 'PC rooms populate the <strong>Room</strong> dropdown in the Press Conference editor.' },
+};
+
+// Build <option>s from a master list, preserving a legacy/custom current value
+// that may not be present in the list.
+function masterOptions(list, current, blankLabel) {
+  const names = (list || []).map((x) => x.name);
+  const out = [];
+  if (blankLabel !== undefined) out.push(`<option value="">${esc(blankLabel)}</option>`);
+  if (current && !names.includes(current)) out.push(`<option selected>${esc(current)}</option>`);
+  for (const n of names) out.push(`<option ${n === current ? 'selected' : ''}>${esc(n)}</option>`);
+  return out.join('');
+}
+
+async function renderNameMasterMgr(kind) {
+  const cfg = NAME_MASTERS[kind];
+  const panel = document.getElementById('panel');
+  panel.innerHTML = `
+    <div class="admin-head">
+      <h2>${cfg.title}</h2>
+      <button class="btn btn-primary btn-sm" id="nm-add">${ICONS.plus}<span>${cfg.add}</span></button>
+    </div>
+    <p class="mgr-note">${ICONS.info}<span>${cfg.note}</span></p>
+    <div id="nm-editor"></div>
+    <div class="card" id="nm-list">${loadingHtml()}</div>`;
+  document.getElementById('nm-add').addEventListener('click', () => openNameEditor(kind, null));
+  await loadNameMaster(kind);
+}
+
+async function loadNameMaster(kind) {
+  const cfg = NAME_MASTERS[kind];
+  try {
+    adminState[cfg.state] = await API.get(cfg.endpoint);
+  } catch (e) {
+    const el = document.getElementById('nm-list'); if (el) el.innerHTML = errorHtml(e.message); return;
+  }
+  renderNameList(kind);
+}
+
+function renderNameList(kind) {
+  const cfg = NAME_MASTERS[kind];
+  const el = document.getElementById('nm-list');
+  if (!el) return;
+  const list = adminState[cfg.state];
+  if (!list.length) { el.innerHTML = `<div class="empty" style="padding:28px">Nothing here yet — ${esc(cfg.add.toLowerCase())}.</div>`; return; }
+  el.innerHTML = list.map((it) => `
+    <div class="mgr-item">
+      <div class="mgr-main"><div class="mgr-title">${esc(it.name)}</div></div>
+      <div class="mgr-actions">
+        <button class="btn btn-ghost btn-icon" title="Edit" data-edit="${esc(it.id)}">${ICONS.edit}</button>
+        <button class="btn btn-danger btn-icon" title="Delete" data-del="${esc(it.id)}">${ICONS.trash}</button>
+      </div>
+    </div>`).join('');
+  el.querySelectorAll('[data-edit]').forEach((b) =>
+    b.addEventListener('click', () => openNameEditor(kind, adminState[cfg.state].find((x) => x.id === b.dataset.edit))));
+  el.querySelectorAll('[data-del]').forEach((b) =>
+    b.addEventListener('click', () => deleteName(kind, b.dataset.del)));
+}
+
+function openNameEditor(kind, item) {
+  const cfg = NAME_MASTERS[kind];
+  const ed = document.getElementById('nm-editor');
+  const it = item || { name: '' };
+  ed.innerHTML = `
+    <div class="editor">
+      <div class="field"><label>Name</label>
+        <input class="input" id="nm-name" value="${esc(it.name)}" placeholder="${esc(cfg.ph)}"></div>
+      <div class="editor-actions">
+        <button class="btn btn-ghost btn-sm" id="nm-cancel">Cancel</button>
+        <button class="btn btn-primary btn-sm" id="nm-save">${ICONS.check}<span>${item ? 'Save changes' : cfg.add}</span></button>
+      </div>
+    </div>`;
+  ed.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  document.getElementById('nm-cancel').addEventListener('click', () => { ed.innerHTML = ''; });
+  document.getElementById('nm-save').addEventListener('click', () => saveName(kind, item ? item.id : null));
+  document.getElementById('nm-name').focus();
+}
+
+async function saveName(kind, id) {
+  const cfg = NAME_MASTERS[kind];
+  const name = val('nm-name').trim();
+  if (!name) { toast('Please enter a name.', 'error'); return; }
+  try {
+    if (id) await API.put(cfg.endpoint + '/' + id, { name }, true);
+    else await API.post(cfg.endpoint, { name }, true);
+    document.getElementById('nm-editor').innerHTML = '';
+    toast(id ? 'Saved.' : 'Added.', 'success');
+    await loadNameMaster(kind);
+  } catch (e) { handleAdminErr(e); }
+}
+
+async function deleteName(kind, id) {
+  if (!confirm('Delete this entry? Existing records keep their text label.')) return;
+  try { await API.del(NAME_MASTERS[kind].endpoint + '/' + id, true); toast('Deleted.', 'success'); await loadNameMaster(kind); }
   catch (e) { handleAdminErr(e); }
 }
 

@@ -300,6 +300,64 @@ async function deleteCategory(id) {
   return true;
 }
 
+// ---- teams (master list) ----------------------------------------------------
+
+async function listTeams() {
+  return (data.teams || []).slice();
+}
+
+async function createTeam(item) {
+  if (!data.teams) data.teams = [];
+  data.teams.push(item);
+  persist();
+  return item;
+}
+
+async function updateTeam(id, fields) {
+  const item = (data.teams || []).find((t) => t.id === id);
+  if (!item) return null;
+  Object.assign(item, fields);
+  persist();
+  return item;
+}
+
+async function deleteTeam(id) {
+  const before = (data.teams || []).length;
+  data.teams = (data.teams || []).filter((t) => t.id !== id);
+  if (data.teams.length === before) return false;
+  persist();
+  return true;
+}
+
+// ---- rooms (PC rooms master list) -------------------------------------------
+
+async function listRooms() {
+  return (data.rooms || []).slice();
+}
+
+async function createRoom(item) {
+  if (!data.rooms) data.rooms = [];
+  data.rooms.push(item);
+  persist();
+  return item;
+}
+
+async function updateRoom(id, fields) {
+  const item = (data.rooms || []).find((r) => r.id === id);
+  if (!item) return null;
+  Object.assign(item, fields);
+  persist();
+  return item;
+}
+
+async function deleteRoom(id) {
+  const before = (data.rooms || []).length;
+  data.rooms = (data.rooms || []).filter((r) => r.id !== id);
+  if (data.rooms.length === before) return false;
+  persist();
+  return true;
+}
+
 // ---- custom client-app tabs ---------------------------------------------------
 
 async function listTabs() {
@@ -456,6 +514,14 @@ module.exports = {
   createCategory,
   updateCategory,
   deleteCategory,
+  listTeams,
+  createTeam,
+  updateTeam,
+  deleteTeam,
+  listRooms,
+  createRoom,
+  updateRoom,
+  deleteRoom,
   getSettings,
   saveSettings,
   listTabs,

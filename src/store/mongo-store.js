@@ -66,6 +66,8 @@ async function init() {
   const Press = model('Press', new Schema({ id: { type: String, unique: true }, date: String, time: String, team: String, room: String, status: String, note: String, languages: { type: Array, default: [] }, translations: { type: Object, default: {} } }, opts));
   const Transport = model('Transport', new Schema({ id: { type: String, unique: true }, route: String, type: String, from: String, to: String, frequency: String, firstDeparture: String, lastDeparture: String, duration: String, notes: String, translations: { type: Object, default: {} } }, opts));
   const Category = model('Category', new Schema({ id: { type: String, unique: true }, name: String, color: String }, opts));
+  const Team = model('Team', new Schema({ id: { type: String, unique: true }, name: String }, opts));
+  const Room = model('Room', new Schema({ id: { type: String, unique: true }, name: String }, opts));
   const Settings = model('Settings', new Schema({ key: { type: String, unique: true }, data: { type: Object, default: {} } }, opts));
   const Tab = model('Tab', new Schema({ id: { type: String, unique: true }, title: String, route: String, content_type: String, content: String, order: Number, permissions: String, iconName: { type: String, default: '' } }, opts));
   const Audit = model('Audit', new Schema({ id: { type: String, unique: true }, action: String, detail: String, actor: String, at: String }, opts));
@@ -87,12 +89,14 @@ async function init() {
   voucherLogSchema.index({ accreditationNumber: 1, timestamp: -1 });
   const VoucherLog = model('VoucherLog', voucherLogSchema);
 
-  models = { Meta, Location, User, Voucher, News, Press, Transport, Category, Settings, Tab, Audit, PushSubscription, VoucherLog };
+  models = { Meta, Location, User, Voucher, News, Press, Transport, Category, Team, Room, Settings, Tab, Audit, PushSubscription, VoucherLog };
 
   // Ensure indexes (incl. the unique voucher constraint) are built.
   await Promise.all(Object.values(models).map((m) => m.init()));
   await seedIfEmpty();
   await seedCategoriesIfEmpty();
+  await seedTeamsIfEmpty();
+  await seedRoomsIfEmpty();
 }
 
 /** Reuse an already-compiled model if init() runs more than once. */
@@ -120,6 +124,16 @@ async function seedIfEmpty() {
 async function seedCategoriesIfEmpty() {
   if (await models.Category.countDocuments()) return;
   await models.Category.insertMany(getSeedData().categories);
+}
+
+async function seedTeamsIfEmpty() {
+  if (await models.Team.countDocuments()) return;
+  await models.Team.insertMany(getSeedData().teams || []);
+}
+
+async function seedRoomsIfEmpty() {
+  if (await models.Room.countDocuments()) return;
+  await models.Room.insertMany(getSeedData().rooms || []);
 }
 
 // ---- meta -------------------------------------------------------------------
@@ -311,6 +325,38 @@ async function deleteCategory(id) {
   return r.deletedCount > 0;
 }
 
+// ---- teams / rooms (name-only master lists) ---------------------------------
+
+async function listTeams() {
+  return (await models.Team.find().sort({ name: 1 }).lean()).map(strip);
+}
+async function createTeam(item) {
+  await models.Team.create(item);
+  return item;
+}
+async function updateTeam(id, fields) {
+  return strip(await models.Team.findOneAndUpdate({ id }, { $set: pick(fields, ['name']) }, { new: true }).lean());
+}
+async function deleteTeam(id) {
+  const r = await models.Team.deleteOne({ id });
+  return r.deletedCount > 0;
+}
+
+async function listRooms() {
+  return (await models.Room.find().sort({ name: 1 }).lean()).map(strip);
+}
+async function createRoom(item) {
+  await models.Room.create(item);
+  return item;
+}
+async function updateRoom(id, fields) {
+  return strip(await models.Room.findOneAndUpdate({ id }, { $set: pick(fields, ['name']) }, { new: true }).lean());
+}
+async function deleteRoom(id) {
+  const r = await models.Room.deleteOne({ id });
+  return r.deletedCount > 0;
+}
+
 // ---- custom client-app tabs ---------------------------------------------------
 
 async function listTabs() {
@@ -435,6 +481,14 @@ module.exports = {
   createCategory,
   updateCategory,
   deleteCategory,
+  listTeams,
+  createTeam,
+  updateTeam,
+  deleteTeam,
+  listRooms,
+  createRoom,
+  updateRoom,
+  deleteRoom,
   getSettings,
   saveSettings,
   listTabs,

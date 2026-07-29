@@ -48,6 +48,8 @@ async function init() {
 
   await migrate();
   await seedIfEmpty();
+  await seedTeamsIfEmpty();
+  await seedRoomsIfEmpty();
   await seedCategoriesIfEmpty();
 }
 
@@ -130,6 +132,14 @@ async function migrate() {
       id    TEXT PRIMARY KEY,
       name  TEXT NOT NULL,
       color TEXT
+    );
+    CREATE TABLE IF NOT EXISTS teams (
+      id   TEXT PRIMARY KEY,
+      name TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS rooms (
+      id   TEXT PRIMARY KEY,
+      name TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS settings (
       id   INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
@@ -224,6 +234,24 @@ async function seedCategoriesIfEmpty() {
   if (rows[0].n > 0) return;
   for (const c of getSeedData().categories) {
     await q('INSERT INTO categories (id, name, color) VALUES ($1,$2,$3) ON CONFLICT (id) DO NOTHING', [c.id, c.name, c.color]);
+  }
+}
+
+// Seed default teams / rooms independently, so databases provisioned before
+// these master lists existed still get the defaults on the next boot.
+async function seedTeamsIfEmpty() {
+  const { rows } = await q('SELECT COUNT(*)::int AS n FROM teams');
+  if (rows[0].n > 0) return;
+  for (const t of getSeedData().teams || []) {
+    await q('INSERT INTO teams (id, name) VALUES ($1,$2) ON CONFLICT (id) DO NOTHING', [t.id, t.name]);
+  }
+}
+
+async function seedRoomsIfEmpty() {
+  const { rows } = await q('SELECT COUNT(*)::int AS n FROM rooms');
+  if (rows[0].n > 0) return;
+  for (const r of getSeedData().rooms || []) {
+    await q('INSERT INTO rooms (id, name) VALUES ($1,$2) ON CONFLICT (id) DO NOTHING', [r.id, r.name]);
   }
 }
 
@@ -576,6 +604,50 @@ async function deleteCategory(id) {
   return rowCount > 0;
 }
 
+// ---- teams / rooms (name-only master lists) ---------------------------------
+
+async function listTeams() {
+  const { rows } = await q('SELECT * FROM teams ORDER BY name');
+  return rows;
+}
+async function createTeam(item) {
+  await q('INSERT INTO teams (id, name) VALUES ($1,$2)', [item.id, item.name]);
+  return item;
+}
+async function updateTeam(id, fields) {
+  if (fields.name === undefined) {
+    const { rows } = await q('SELECT * FROM teams WHERE id = $1', [id]);
+    return rows[0] || null;
+  }
+  const { rows } = await q('UPDATE teams SET name = $1 WHERE id = $2 RETURNING *', [fields.name, id]);
+  return rows[0] || null;
+}
+async function deleteTeam(id) {
+  const { rowCount } = await q('DELETE FROM teams WHERE id = $1', [id]);
+  return rowCount > 0;
+}
+
+async function listRooms() {
+  const { rows } = await q('SELECT * FROM rooms ORDER BY name');
+  return rows;
+}
+async function createRoom(item) {
+  await q('INSERT INTO rooms (id, name) VALUES ($1,$2)', [item.id, item.name]);
+  return item;
+}
+async function updateRoom(id, fields) {
+  if (fields.name === undefined) {
+    const { rows } = await q('SELECT * FROM rooms WHERE id = $1', [id]);
+    return rows[0] || null;
+  }
+  const { rows } = await q('UPDATE rooms SET name = $1 WHERE id = $2 RETURNING *', [fields.name, id]);
+  return rows[0] || null;
+}
+async function deleteRoom(id) {
+  const { rowCount } = await q('DELETE FROM rooms WHERE id = $1', [id]);
+  return rowCount > 0;
+}
+
 // ---- custom client-app tabs ---------------------------------------------------
 
 function toTab(r) {
@@ -756,6 +828,14 @@ module.exports = {
   createCategory,
   updateCategory,
   deleteCategory,
+  listTeams,
+  createTeam,
+  updateTeam,
+  deleteTeam,
+  listRooms,
+  createRoom,
+  updateRoom,
+  deleteRoom,
   getSettings,
   saveSettings,
   listTabs,

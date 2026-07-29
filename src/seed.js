@@ -77,6 +77,44 @@ function getSeedData() {
       { id: 'CAT-CATERING', name: 'Catering', color: '#b9710a' },
     ],
 
+    // Participating teams (Admin CMS master list). Populates the Team dropdown
+    // in the Press Conference editor. Admin-editable.
+    teams: [
+      { id: 'TEAM-SAUDI-ARABIA', name: 'Saudi Arabia' },
+      { id: 'TEAM-AUSTRALIA', name: 'Australia' },
+      { id: 'TEAM-BAHRAIN', name: 'Bahrain' },
+      { id: 'TEAM-CHINA-PR', name: 'China PR' },
+      { id: 'TEAM-INDIA', name: 'India' },
+      { id: 'TEAM-INDONESIA', name: 'Indonesia' },
+      { id: 'TEAM-IR-IRAN', name: 'IR Iran' },
+      { id: 'TEAM-IRAQ', name: 'Iraq' },
+      { id: 'TEAM-JAPAN', name: 'Japan' },
+      { id: 'TEAM-JORDAN', name: 'Jordan' },
+      { id: 'TEAM-KOREA-DPR', name: 'Korea DPR' },
+      { id: 'TEAM-KOREA-REPUBLIC', name: 'South Korea' },
+      { id: 'TEAM-KUWAIT', name: 'Kuwait' },
+      { id: 'TEAM-KYRGYZ-REPUBLIC', name: 'Kyrgyz Republic' },
+      { id: 'TEAM-LEBANON', name: 'Lebanon' },
+      { id: 'TEAM-OMAN', name: 'Oman' },
+      { id: 'TEAM-PALESTINE', name: 'Palestine' },
+      { id: 'TEAM-QATAR', name: 'Qatar' },
+      { id: 'TEAM-SYRIA', name: 'Syria' },
+      { id: 'TEAM-TAJIKISTAN', name: 'Tajikistan' },
+      { id: 'TEAM-THAILAND', name: 'Thailand' },
+      { id: 'TEAM-UAE', name: 'United Arab Emirates' },
+      { id: 'TEAM-UZBEKISTAN', name: 'Uzbekistan' },
+      { id: 'TEAM-VIETNAM', name: 'Vietnam' },
+    ],
+
+    // PC (press conference) rooms (Admin CMS master list). Populates the Room
+    // dropdown in the Press Conference editor. Admin-editable.
+    rooms: [
+      { id: 'ROOM-PC1', name: 'PC Room 1' },
+      { id: 'ROOM-PC2', name: 'PC Room 2' },
+      { id: 'ROOM-AUDITORIUM', name: 'Main Auditorium' },
+      { id: 'ROOM-MIXED-ZONE', name: 'Mixed Zone' },
+    ],
+
     // Venues available in the request dropdown (managed via the Admin CMS).
     locations: [
       { id: 'MMC-01', name: 'Main Media Centre', type: 'MMC', zone: 'Riyadh — Central', window: '08:00 – 23:00' },
