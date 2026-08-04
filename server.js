@@ -5,10 +5,10 @@
  *
  * A cloud-deployable Express server with a pluggable storage backend:
  *   • no DATABASE_URL  → local JSON file store (data.json)        [default]
- *   • postgres://...    → PostgreSQL (Neon / Supabase / Render)
+ *   • postgres://...    → PostgreSQL (Neon / Supabase / Railway)
  *   • mongodb://...     → MongoDB (Atlas)
  *
- * Deploy to Render / Fly.io / any Node host. Locally:
+ * Deploy to Railway / Fly.io / any Node host. Locally:
  *   npm start         (or double-click start.bat on Windows)
  */
 
@@ -50,7 +50,7 @@ async function main() {
 
   const app = express();
   app.disable('x-powered-by');
-  // Behind Render/Fly's proxy: trust one hop so express-rate-limit keys off the
+  // Behind Railway/Fly's proxy: trust one hop so express-rate-limit keys off the
   // real client IP (X-Forwarded-For) rather than the proxy's.
   app.set('trust proxy', 1);
 

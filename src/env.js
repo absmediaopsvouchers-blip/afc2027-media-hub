@@ -3,7 +3,7 @@
 /**
  * Minimal, zero-dependency `.env` loader.
  *
- * Cloud hosts (Render, Fly.io, serverless platforms) inject configuration as
+ * Cloud hosts (Railway, Fly.io, serverless platforms) inject configuration as
  * real environment variables, so this file only matters for LOCAL development:
  * it reads a `.env` file at the project root (if present) into `process.env`.
  *

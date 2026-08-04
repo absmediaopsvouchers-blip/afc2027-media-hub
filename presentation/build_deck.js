@@ -31,7 +31,7 @@ const FONT = 'Segoe UI';
 const MONO = 'Consolas';
 
 // ---- live deployment -------------------------------------------------------
-const HOST = 'afc2027-media-hub.onrender.com';
+const HOST = 'afc2027-media-hub.up.railway.app';
 const URL_CLIENT = 'https://' + HOST;
 const URL_ADMIN = 'https://' + HOST + '/admin';
 
@@ -307,7 +307,7 @@ function browser(s, x, y, w, h, url) {
   const cy = 2.4, ch = 2.7, cw = 3.5;
   const xs = [MX, MX + (CW - cw) / 2, MX + CW - cw];
   const nodes = [
-    { t: 'Cloud server', d: 'Runs the app + a PostgreSQL database. Always on, no laptop needed.', c: NAVY, sub: 'Render + Postgres' },
+    { t: 'Cloud server', d: 'Runs the app + a PostgreSQL database. Always on, no laptop needed.', c: NAVY, sub: 'Railway + Postgres' },
     { t: 'The internet', d: 'Reachable over mobile data (4G/5G) or any Wi-Fi, worldwide.', c: BLUE, sub: 'one public URL' },
     { t: 'Any phone', d: 'Open the link or scan the QR — then add to home screen.', c: GREEN, sub: HOST },
   ];

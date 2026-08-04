@@ -42,7 +42,7 @@ QRCode.toFile(out, url, {
     if (!arg) {
       console.log('\nTip: that is this computer\'s Wi-Fi address — good for phones on the');
       console.log('same network. After deploying to the cloud, regenerate with your public');
-      console.log('URL:  npm run qr -- https://your-app.onrender.com');
+      console.log('URL:  npm run qr -- https://your-app.up.railway.app');
     }
   })
   .catch((err) => {

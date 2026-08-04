@@ -31,7 +31,7 @@ const FONT = 'Segoe UI';
 const MONO = 'Consolas';
 
 // ---- live deployment -------------------------------------------------------
-const HOST = 'afc2027-media-hub.onrender.com';
+const HOST = 'afc2027-media-hub.up.railway.app';
 const URL_ADMIN = 'https://' + HOST + '/admin';
 
 // ---- geometry --------------------------------------------------------------

@@ -1,6 +1,6 @@
 # =============================================================================
-#  AFC 2027 Media Hub — container image (works on Fly.io, Railway, Cloud Run,
-#  Render Docker, any container host).
+#  AFC 2027 Media Hub — container image (works on Railway, Fly.io, Cloud Run,
+#  any container host).
 # =============================================================================
 FROM node:20-alpine
 

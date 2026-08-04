@@ -3,7 +3,7 @@
 /**
  * PostgreSQL store (used when DATABASE_URL is a postgres:// connection string).
  *
- * Works with any standard Postgres: Neon, Supabase, Render Postgres, etc.
+ * Works with any standard Postgres: Neon, Supabase, Railway Postgres, etc.
  * The `pg` driver is required LAZILY so the file/Mongo backends never need it
  * installed. On first connect it creates the schema (idempotent) and seeds the
  * reference data if the database is empty.
@@ -25,7 +25,7 @@ function getConnectionString() {
 function needsSsl(conn) {
   if (/sslmode=disable/i.test(conn)) return false;
   if (/localhost|127\.0\.0\.1/i.test(conn)) return false;
-  return true; // managed cloud Postgres (Neon/Supabase/Render) requires SSL
+  return true; // managed cloud Postgres (Neon/Supabase/Railway) requires SSL
 }
 
 async function init() {

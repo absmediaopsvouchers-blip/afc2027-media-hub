@@ -13,8 +13,8 @@ The system has two faces:
 | **Media Client App** | `/` | Journalists / media on their phones |
 | **Admin & Catering Dashboard** | `/admin` | Organizers + buffet-counter staff |
 
-It runs anywhere Node runs: locally off a laptop on the venue Wi-Fi, **or on free
-cloud tiers** (Render / Fly.io) with a managed database (Neon / Supabase / Mongo
+It runs anywhere Node runs: locally off a laptop on the venue Wi-Fi, **or on a
+cloud host** (Railway / Fly.io) with a managed database (Neon / Supabase / Mongo
 Atlas) so media can reach it globally over 4G/5G.
 
 ---
@@ -116,7 +116,7 @@ Every voucher has one of three states:
 | `DATABASE_URL` | Backend | Driver | Use |
 |---|---|---|---|
 | *(unset)* | JSON file (`data.json`) | none | Local dev / single-laptop venue |
-| `postgres://…` / `postgresql://…` | **PostgreSQL** | `pg` | Cloud (Neon, Supabase, Render PG) |
+| `postgres://…` / `postgresql://…` | **PostgreSQL** | `pg` | Cloud (Neon, Supabase, Railway PG) |
 | `mongodb://…` / `mongodb+srv://…` | **MongoDB** | `mongoose` | Cloud (MongoDB Atlas) |
 
 The database drivers are **optional dependencies, loaded lazily** — local file
@@ -173,21 +173,23 @@ in your cloud host's dashboard. **Nothing is required for local file mode.**
 > seconds to wake. Always set a real `DATABASE_URL` in the cloud so data survives
 > instance restarts (the local file store does **not** persist on most free tiers).
 
-### Render — one-click Blueprint (recommended)
+### Railway (recommended)
 
-[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/absmediaopsvouchers-blip/afc2027-media-hub)
+This repo includes [`railway.json`](railway.json) and a `Dockerfile`, so Railway
+builds and runs the container directly.
 
-This repo includes [`render.yaml`](render.yaml), which provisions a free web
-service **and** a free Postgres database and wires `DATABASE_URL` automatically.
+1. In [Railway](https://railway.app), create a project → **Deploy from GitHub
+   repo** and pick `afc2027-media-hub` (sign in with GitHub the first time — this
+   is the one step only you can do).
+2. Add a **Postgres** database to the project; Railway sets `DATABASE_URL`
+   automatically.
+3. In the service **Variables**, set **`ADMIN_KEY`** (and optionally
+   `VOLUNTEER_KEY`, `EVENT_TIMEZONE`).
+4. Deploy. After ~2–4 min your app is live at your Railway domain
+   (`https://<name>.up.railway.app`, admin at `/admin`). Tables are created and
+   seeded automatically on first boot.
 
-1. Click the **Deploy to Render** button above (sign in to Render with GitHub the
-   first time — this is the one step only you can do).
-2. Render reads `render.yaml` and shows the web service + free Postgres it will
-   create. When prompted, set **`ADMIN_KEY`** to your own secret.
-3. Click **Apply**. After ~3–5 min your app is live at
-   `https://<name>.onrender.com` (admin at `/admin`).
-
-### Render / any host — manual, with Neon or Supabase Postgres
+### Any host — manual, with Neon or Supabase Postgres
 1. Create a free Postgres database at **[Neon](https://neon.tech)** or
    **[Supabase](https://supabase.com)** and copy its connection string
    (include `?sslmode=require`).
@@ -205,7 +207,7 @@ the scheme and uses `mongoose` — no other change needed.
 
 ### Fly.io / Docker hosts
 A [`Dockerfile`](Dockerfile), [`fly.toml`](fly.toml) and [`Procfile`](Procfile)
-are included, so this runs on Fly.io, Railway, Cloud Run, Render-Docker, etc.
+are included, so this runs on Railway, Fly.io, Cloud Run, etc.
 For Fly: `flyctl launch --no-deploy` (accept the bundled `fly.toml`), attach a
 database (`flyctl postgres create` + `flyctl postgres attach`, which sets
 `DATABASE_URL`), set secrets `flyctl secrets set ADMIN_KEY=…`, then `flyctl deploy`.
@@ -240,7 +242,7 @@ Get media onto the client app fast:
   a QR + URL that **auto-matches whatever address the app is served on** — your LAN
   IP locally, or your public domain once deployed — with a Print button.
 - **Image file:** run **`npm run qr`** to write `client-app-qr.png` for the current
-  LAN address, or **`npm run qr -- https://your-app.onrender.com`** for your cloud URL.
+  LAN address, or **`npm run qr -- https://your-app.up.railway.app`** for your cloud URL.
 
 ## PWA / Add to Home Screen
 
@@ -262,7 +264,7 @@ network so voucher limits stay authoritative.
   CSV export, venues/news/press/transport CMS, theme).
 
 > **Security scope.** These keys are a lightweight gate. Anything internet-facing
-> should run behind **HTTPS** (Render/Fly provide this automatically) and you
+> should run behind **HTTPS** (Railway/Fly provide this automatically) and you
 > should set strong, distinct values for `ADMIN_KEY` and `VOLUNTEER_KEY`.
 
 ---
@@ -314,8 +316,8 @@ curl -X POST http://localhost:3000/api/vouchers \
 ```
 .
 ├── server.js              # Express app: env, store init, routing, banner
-├── render.yaml            # Render Blueprint (web + free Postgres)
-├── Dockerfile             # container image (Fly.io / Railway / Cloud Run / …)
+├── railway.json           # Railway build/deploy config (Dockerfile builder)
+├── Dockerfile             # container image (Railway / Fly.io / Cloud Run / …)
 ├── fly.toml               # Fly.io config
 ├── Procfile               # generic PaaS start command
 ├── .env.example           # all environment variables, documented
