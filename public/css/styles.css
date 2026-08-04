@@ -23,6 +23,23 @@
   --accent-press: #1f54d6;
   --accent-soft: #e8f0ff;
 
+  /* Tournament gold — the athletic accent. Its own tokens (NOT --accent) so the
+     admin's saved accent colour can't override the tournament palette; gold is
+     always used as a solid fill with navy (--gold-ink) text, an active-state
+     indicator, or the header "kit stripe", never as low-contrast text on white. */
+  --gold: #ffc531;
+  --gold-press: #edb01c;
+  --gold-soft: #fff4d2;
+  --gold-line: #f2d585;
+  --gold-ink: #12274a;
+  --gold-text: #7a5b12;   /* readable gold-on-light for small text/sub-labels */
+  /* Metallic sheen for the 1px card contour on the News & Press feeds. */
+  --gold-metallic: linear-gradient(135deg, #e6c66f 0%, #9c7a34 50%, #f0d78a 100%);
+  /* Brushed-gold fill for primary buttons — bronze → bright gold → pale sheen,
+     matching the reference. Navy text (--gold-ink) stays readable across it. */
+  --gold-btn: linear-gradient(120deg, #c8901e 0%, #f0c119 38%, #ffd63c 60%, #f6e6a4 100%);
+  --gold-btn-hover: linear-gradient(120deg, #d49b22 0%, #f8c91e 38%, #ffde52 60%, #fbefbb 100%);
+
   --good: #138a4a;
   --good-soft: #e3f6ea;
   --warn: #b9710a;
@@ -44,6 +61,12 @@
 
   --font: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
   --mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', 'Cascadia Mono', Consolas, monospace;
+  /* Athletic display face for headings + brand. Its own token so an admin's
+     body-font override (--font) never flattens the display hierarchy. */
+  --font-display: 'Archivo', 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+
+  /* Layered, premium card shadow — a hairline lift plus a soft ambient drop. */
+  --shadow-card: 0 1px 2px rgba(16, 26, 46, .05), 0 10px 26px -14px rgba(16, 26, 46, .22);
 
   --appbar-h: 64px;
   --bottomnav-h: 66px;
@@ -60,13 +83,25 @@
    standalone home-screen app — both cause the font-size jumps and layout
    shifts this fixes. Applied to html AND body for full coverage. */
 html {
-  height: 100%;
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
 }
 
 body {
-  height: 100%;
+  /* Fixed-bar layout. The app bar (.appbar) and bottom nav (.bottomnav) are
+     position:fixed and anchored to the viewport edges. With viewport-fit=cover
+     that reaches the *physical* screen edges on notched devices, so each bar's
+     background bleeds into its safe area (status bar/notch at top, home
+     indicator at bottom) with no floating gap. The document scrolls normally;
+     .view reserves top+bottom padding equal to the bar heights plus the
+     safe-area insets so content never hides behind them.
+
+     This replaced the earlier flex-column app-shell, whose height never
+     reliably filled an installed iOS PWA's viewport — leaving the dead strip
+     below the nav that fixed positioning eliminates by anchoring to the
+     viewport rather than the shell. */
+  min-height: 100vh;
+  min-height: 100dvh;
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   margin: 0;
@@ -76,20 +111,22 @@ body {
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
   line-height: 1.5;
-  /* App-shell: html+body are height:100% so the flex column fills the layout
-     viewport reliably (this is what resolved the iOS bottom gap alongside the
-     network-first SW that keeps the viewport-fit=cover HTML fresh). overflow is
-     hidden here so .view is the single internal scroller — focusing an input
-     scrolls .view, not the window, which keeps the header from jamming under
-     the status bar when the keyboard opens. */
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
 }
 
 input, select, button, textarea { font-family: inherit; font-size: 1rem; outline: none; }
 
 a { color: var(--accent); text-decoration: none; }
+
+/* Clearly visible keyboard focus (navy outline so it reads on any surface),
+   suppressed for pointer users. Fields keep their own gold focus ring. */
+a:focus-visible, button:focus-visible, [tabindex]:focus-visible {
+  outline: 2px solid var(--gold-ink);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; }
+}
 
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: #c7cfdb; border-radius: 6px; }
@@ -109,8 +146,10 @@ h1, h2, h3, h4 { margin: 0; line-height: 1.25; letter-spacing: -.01em; }
    ========================================================================== */
 
 .appbar {
-  flex: none;
-  position: relative;
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
   z-index: 50;
   /* Reserve room for the phone status bar / notch / dynamic island. */
   height: calc(var(--appbar-h) + env(safe-area-inset-top, 0px));
@@ -120,7 +159,10 @@ h1, h2, h3, h4 { margin: 0; line-height: 1.25; letter-spacing: -.01em; }
   gap: 16px;
   color: #fff;
   background: linear-gradient(120deg, var(--brand) 0%, var(--brand-2) 100%);
-  box-shadow: 0 2px 14px rgba(13, 26, 51, .28);
+  /* The inset gold line is the "kit stripe" signature — a 3px tournament-gold
+     rule pinned to the header's bottom edge (drawn as an inset shadow so it adds
+     no layout height and never shifts the content below). */
+  box-shadow: inset 0 -3px 0 var(--gold), 0 2px 14px rgba(13, 26, 51, .28);
 }
 
 .brand { display: flex; align-items: center; gap: 12px; min-width: 0; flex: none; }
@@ -129,14 +171,17 @@ h1, h2, h3, h4 { margin: 0; line-height: 1.25; letter-spacing: -.01em; }
   width: 42px; height: 42px;
   border-radius: 12px;
   display: grid; place-items: center;
-  background: linear-gradient(135deg, var(--accent) 0%, #5b8bff 100%);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .25), 0 4px 12px rgba(47, 107, 255, .4);
+  background: linear-gradient(135deg, var(--gold) 0%, var(--gold-press) 100%);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .35), 0 4px 12px rgba(237, 176, 28, .45);
   flex: none;
 }
-.brand-mark svg { width: 24px; height: 24px; color: #fff; }
+.brand-mark svg { width: 24px; height: 24px; color: var(--gold-ink); }
 
 .brand-text { min-width: 0; }
-.brand-title { font-size: 1.06rem; font-weight: 700; letter-spacing: -.02em; white-space: nowrap; }
+.brand-title {
+  font-family: var(--font-display);
+  font-size: 1.12rem; font-weight: 800; letter-spacing: -.01em; white-space: nowrap;
+}
 .brand-sub {
   font-size: .68rem; font-weight: 600; letter-spacing: .12em;
   text-transform: uppercase; color: #9fb6e8;
@@ -184,7 +229,8 @@ h1, h2, h3, h4 { margin: 0; line-height: 1.25; letter-spacing: -.01em; }
 }
 .topnav button svg { width: 18px; height: 18px; }
 .topnav button:hover { color: #fff; background: rgba(255, 255, 255, .1); }
-.topnav button.active { color: #fff; background: rgba(255, 255, 255, .2); }
+.topnav button.active { color: var(--gold-ink); background: var(--gold); font-weight: 700; }
+.topnav button.active:hover { background: var(--gold); }
 
 /* Scroll indicator — a right-edge fade + subtle chevron that appears only
    when there are more tabs off-screen to the right. The `.has-more` class is
@@ -215,27 +261,37 @@ h1, h2, h3, h4 { margin: 0; line-height: 1.25; letter-spacing: -.01em; }
    ========================================================================== */
 
 .view {
-  flex: 1 1 auto;
-  min-height: 0;              /* allow the flex child to shrink & scroll */
-  overflow-y: auto;
-  -webkit-overflow-scrolling: touch;
-  overscroll-behavior: contain;
   width: 100%;
   max-width: var(--maxw);
   margin-inline: auto;        /* centre the content column on wide screens */
-  padding: 22px 16px 36px;    /* on phones the bottomnav below owns the safe area */
+  /* Reserve space for the fixed app bar (top) and bottom nav so content is
+     never hidden behind them; the bar heights include the safe-area insets
+     they extend into. */
+  padding: calc(var(--appbar-h) + env(safe-area-inset-top, 0px) + 22px) 16px
+           calc(var(--bottomnav-h) + env(safe-area-inset-bottom, 0px) + 24px);
   animation: fadeIn .25s ease;
 }
 @keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
-.page-head { margin-bottom: 18px; }
-.page-head h1 { font-size: 1.5rem; font-weight: 700; }
-.page-head p { margin: 4px 0 0; color: var(--muted); font-size: .94rem; }
+.page-head { margin-bottom: 20px; }
+.page-head h1 {
+  font-family: var(--font-display);
+  font-size: clamp(1.55rem, 6vw, 1.9rem);
+  font-weight: 800; letter-spacing: -.02em; line-height: 1.08;
+}
+.page-head p { margin: 6px 0 0; color: var(--muted); font-size: .94rem; }
 
+/* Section label with a short gold tick — a quiet echo of the kit stripe that
+   marks each group without shouting. */
 .section-label {
+  display: flex; align-items: center; gap: 8px;
   font-size: .72rem; font-weight: 700; letter-spacing: .1em;
-  text-transform: uppercase; color: var(--faint);
-  margin: 22px 2px 10px;
+  text-transform: uppercase; color: var(--muted);
+  margin: 24px 2px 12px;
+}
+.section-label::before {
+  content: ''; width: 16px; height: 3px; border-radius: 2px;
+  background: var(--gold); flex: none;
 }
 
 /* =============================================================================
@@ -246,10 +302,50 @@ h1, h2, h3, h4 { margin: 0; line-height: 1.25; letter-spacing: -.01em; }
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--shadow-card);
 }
-.card-pad { padding: 18px; }
-@media (min-width: 760px) { .card-pad { padding: 22px; } }
+.card-pad { padding: 20px; }
+@media (min-width: 760px) { .card-pad { padding: 24px; } }
+
+/* Metallic gold contour — a 1px gradient border that respects the rounded
+   corners (painted via padding-box/border-box so the fill stays clean and the
+   radius is preserved). Used on the News and Press feed cards. */
+.card-gold {
+  border: 1px solid transparent;
+  background:
+    linear-gradient(var(--surface), var(--surface)) padding-box,
+    var(--gold-metallic) border-box;
+}
+
+/* ---- AFC premium layer (suite-consistent) --------------------------------
+   Brings the metallic gold contour, an inset bevel highlight, layered depth,
+   and an interactive lift + gold glow to every .card — matching the treatment
+   used across the MEO Desk Portal, Dashboard, and Attendance apps. Keyed to
+   the Media Hub's own navy/gold tokens so the palette stays coherent. */
+.card {
+  position: relative;
+  border: 1px solid transparent;
+  background:
+    linear-gradient(var(--surface), var(--surface)) padding-box,
+    var(--gold-metallic) border-box;
+  box-shadow: 0 10px 25px -5px rgba(16, 26, 46, .30), 0 4px 6px -2px rgba(16, 26, 46, .15);
+  transition: transform .18s ease, box-shadow .18s ease;
+}
+.card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border-top: 1px solid rgba(255, 255, 255, .6);
+  pointer-events: none;
+}
+.card:hover {
+  transform: translateY(-2px);
+  box-shadow:
+    0 16px 32px -8px rgba(16, 26, 46, .32),
+    0 0 0 1px var(--gold-line),
+    0 8px 22px -6px rgba(242, 213, 133, .55);
+}
 
 .grid { display: grid; gap: 14px; }
 .grid-2 { grid-template-columns: repeat(2, 1fr); }
@@ -321,8 +417,8 @@ h1, h2, h3, h4 { margin: 0; line-height: 1.25; letter-spacing: -.01em; }
 }
 .input::placeholder, .textarea::placeholder { color: var(--faint); }
 .input:focus, .select:focus, .textarea:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  border-color: var(--gold-press);
+  box-shadow: 0 0 0 3px var(--gold-soft);
 }
 .textarea { resize: vertical; min-height: 84px; }
 .select {
@@ -357,11 +453,11 @@ h1, h2, h3, h4 { margin: 0; line-height: 1.25; letter-spacing: -.01em; }
 .seg button .seg-sub { font-size: .72rem; font-weight: 500; color: var(--faint); }
 .seg button:hover { border-color: #b9c6da; }
 .seg button.active {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent-press);
+  border-color: var(--gold-press);
+  background: var(--gold-soft);
+  color: var(--gold-ink);
 }
-.seg button.active .seg-sub { color: var(--accent); }
+.seg button.active .seg-sub { color: var(--gold-text); }
 
 /* =============================================================================
    Buttons
@@ -380,8 +476,12 @@ h1, h2, h3, h4 { margin: 0; line-height: 1.25; letter-spacing: -.01em; }
 .btn svg { width: 18px; height: 18px; }
 .btn[disabled] { opacity: .55; cursor: not-allowed; }
 
-.btn-primary { background: var(--accent); color: #fff; box-shadow: 0 6px 16px rgba(47, 107, 255, .28); }
-.btn-primary:hover:not([disabled]) { background: var(--accent-press); }
+.btn-primary {
+  background: var(--gold-btn); color: var(--gold-ink);
+  /* Inset top highlight = the brushed-metal shine; soft gold drop below. */
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5), 0 6px 16px rgba(200, 145, 20, .34);
+}
+.btn-primary:hover:not([disabled]) { background: var(--gold-btn-hover); }
 
 .btn-block { width: 100%; padding: 15px; font-size: 1.02rem; }
 
@@ -420,9 +520,10 @@ h1, h2, h3, h4 { margin: 0; line-height: 1.25; letter-spacing: -.01em; }
 .badge {
   display: inline-flex; align-items: center; gap: 5px;
   padding: 4px 10px; border-radius: 999px;
-  font-size: .74rem; font-weight: 700; letter-spacing: .02em;
+  font-size: .74rem; font-weight: 700; letter-spacing: .03em;
   text-transform: uppercase;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .badge .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 
@@ -432,7 +533,23 @@ h1, h2, h3, h4 { margin: 0; line-height: 1.25; letter-spacing: -.01em; }
 .badge-red { background: var(--bad-soft); color: var(--bad); }
 .badge-gray { background: #eceff4; color: #5c6a7e; }
 .badge-purple { background: #f1e3fb; color: #7a2bb8; }
-.cat-badge { border: 1px solid transparent; }
+.badge-gold {
+  background: var(--gold-btn); color: var(--gold-ink);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .45);
+}
+
+/* Media-category badges (PRE / PHO / NRH) — crisp, hairline-bordered, tabular.
+   Each accreditation function reads distinctly at a glance: Press in navy-blue,
+   Photo in tournament gold, non-rights broadcast (NRH) in teal. */
+.cat-badge {
+  border: 1px solid transparent;
+  font-family: var(--mono);
+  letter-spacing: .06em;
+  font-weight: 600;
+}
+.badge-pre { background: #e8eefb; color: #1b3a6b; border-color: #cddbf3; }
+.badge-pho { background: var(--gold-soft); color: var(--gold-text); border-color: var(--gold-line); }
+.badge-nrh { background: #e2f1ec; color: #0f6b57; border-color: #c3e3d8; }
 .badge-live { background: var(--live-soft); color: var(--live); }
 .badge-live .dot { animation: pulse 1.3s infinite; }
 @keyframes pulse { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
@@ -547,12 +664,23 @@ h1, h2, h3, h4 { margin: 0; line-height: 1.25; letter-spacing: -.01em; }
    ========================================================================== */
 
 .day-group { margin-bottom: 22px; }
+/* Daily section header — shared by the News and Press feeds. The full date
+   ("Monday, 15 January 2024") is the heading; an optional gold pill flags
+   Today / Tomorrow / Yesterday. */
 .day-head {
-  display: flex; align-items: baseline; gap: 10px;
-  margin: 0 2px 10px;
+  display: flex; align-items: center; gap: 10px;
+  margin: 2px 2px 12px;
 }
-.day-head .d-label { font-size: 1.05rem; font-weight: 700; }
-.day-head .d-date { font-size: .85rem; color: var(--muted); }
+.day-head .d-date {
+  font-family: var(--font-display);
+  font-size: 1.02rem; font-weight: 700; letter-spacing: -.01em; color: var(--ink);
+}
+.day-head .d-rel {
+  font-size: .66rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase;
+  color: var(--gold-ink); background: var(--gold-btn);
+  border: 1px solid var(--gold-line); padding: 2px 8px; border-radius: 999px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .45);
+}
 
 .pc {
   display: flex; align-items: center; gap: 14px;
@@ -589,16 +717,22 @@ h1, h2, h3, h4 { margin: 0; line-height: 1.25; letter-spacing: -.01em; }
   background: var(--surface-2, #f1f4f8); border: 1px solid var(--line, #e2e8f0);
   font-size: .74rem; font-weight: 600; color: var(--muted, #5c6a7e); line-height: 1.4;
 }
-.lang-chip .lang-flag { font-size: .95rem; line-height: 1; }
+/* SVG flag image (replaces the Windows-broken Unicode flag emoji). 4x3 ratio,
+   subtly rounded with a hairline edge so it reads crisply at 20px. */
+.lang-chip .lang-flag {
+  width: 20px; height: 15px; flex: none; display: block;
+  border-radius: 3px; object-fit: cover;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .09);
+}
 .lang-chip .lang-name { letter-spacing: .01em; }
 
 /* =============================================================================
    News feed
    ========================================================================== */
 
-.news-item { padding: 18px; border-bottom: 1px solid var(--line-2); transition: background-color .6s ease; }
+.news-item { padding: 20px; border-bottom: 1px solid var(--line-2); transition: background-color .6s ease; }
 .news-item:last-child { border-bottom: 0; }
-.news-highlight { background-color: var(--accent-soft); }
+.news-highlight { background-color: var(--gold-soft); }
 
 /* News push-notification opt-in card */
 .push-toggle {
@@ -610,7 +744,7 @@ h1, h2, h3, h4 { margin: 0; line-height: 1.25; letter-spacing: -.01em; }
 .push-toggle-icon {
   flex: none; width: 40px; height: 40px; border-radius: 12px;
   display: inline-flex; align-items: center; justify-content: center;
-  background: var(--accent-soft); color: var(--accent);
+  background: var(--gold-soft); color: var(--gold-ink);
 }
 .push-toggle-icon svg { width: 20px; height: 20px; }
 .push-toggle-text { flex: 1; min-width: 0; }
@@ -619,8 +753,8 @@ h1, h2, h3, h4 { margin: 0; line-height: 1.25; letter-spacing: -.01em; }
 .push-toggle-btn { flex: none; white-space: nowrap; }
 .push-toggle.push-on .push-toggle-icon { background: rgba(19, 138, 74, .12); color: #138a4a; }
 .news-top { display: flex; align-items: center; gap: 10px; margin-bottom: 7px; flex-wrap: wrap; }
-.news-title { font-size: 1.08rem; font-weight: 700; margin-bottom: 6px; display: flex; align-items: center; gap: 8px; }
-.news-title svg { width: 16px; height: 16px; color: var(--warn); }
+.news-title { font-family: var(--font-display); font-size: 1.14rem; font-weight: 700; letter-spacing: -.01em; margin-bottom: 6px; display: flex; align-items: center; gap: 8px; }
+.news-title svg { width: 16px; height: 16px; color: var(--gold-press); }
 .news-body { color: var(--ink); font-size: .94rem; }
 .news-time { font-size: .8rem; color: var(--faint); font-weight: 500; }
 
@@ -663,20 +797,20 @@ h1, h2, h3, h4 { margin: 0; line-height: 1.25; letter-spacing: -.01em; }
    Transport
    ========================================================================== */
 
-.route-card { padding: 18px; }
+.route-card { padding: 20px; }
 .route-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
-.route-name { font-weight: 700; font-size: 1.04rem; }
+.route-name { font-family: var(--font-display); font-weight: 700; font-size: 1.1rem; letter-spacing: -.01em; }
 .route-path { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
 .route-path .stop { font-weight: 600; }
-.route-path .arrow { color: var(--accent); display: inline-flex; }
+.route-path .arrow { color: var(--gold-press); display: inline-flex; }
 .route-path .arrow svg { width: 20px; height: 20px; }
 .route-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 12px; }
-.route-stat { background: var(--surface-2); border-radius: var(--r-sm); padding: 9px 11px; }
+.route-stat { background: var(--surface-2); border: 1px solid var(--line-2); border-radius: var(--r-sm); padding: 10px 12px; }
 .route-stat .k { font-size: .66rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }
-.route-stat .v { font-weight: 700; font-size: .92rem; }
+.route-stat .v { font-family: var(--mono); font-weight: 600; font-size: .95rem; }
 .route-freq {
   display: inline-flex; align-items: center; gap: 7px;
-  background: var(--accent-soft); color: var(--accent-press);
+  background: var(--surface-2); color: var(--ink-2); border: 1px solid var(--line);
   padding: 7px 12px; border-radius: 999px; font-weight: 700; font-size: .85rem;
   margin-bottom: 12px;
 }
@@ -688,9 +822,13 @@ h1, h2, h3, h4 { margin: 0; line-height: 1.25; letter-spacing: -.01em; }
    ========================================================================== */
 
 .bottomnav {
-  flex: none;               /* anchored at the bottom of the app-shell column */
+  position: fixed;          /* anchored to the viewport's bottom edge, not the
+                               shell — so it reaches the physical screen bottom
+                               (viewport-fit=cover) regardless of shell height */
+  bottom: 0;
+  left: 0;
+  right: 0;
   z-index: 50;
-  position: relative;       /* anchor for the .has-more scroll indicator */
   min-height: var(--bottomnav-h);
   display: flex;
   overflow-x: auto;                /* scroll when there are more tabs than fit */
@@ -715,6 +853,14 @@ h1, h2, h3, h4 { margin: 0; line-height: 1.25; letter-spacing: -.01em; }
   padding-left: env(safe-area-inset-left, 0px);
   padding-right: env(safe-area-inset-right, 0px);
 }
+
+/* When the on-screen keyboard opens, iOS repositions a fixed bottom bar upward
+   so it floats over the content/form. Hide the nav while an input is focused
+   (mirrors native tab-bar behaviour); it returns when the keyboard closes.
+   The `.keyboard-open` class is toggled from index.html. */
+body.keyboard-open .bottomnav {
+  display: none;
+}
 .bottomnav::-webkit-scrollbar { display: none; }
 .bottomnav button {
   /* Grow to share available space when few tabs (2–4), but never below 72px
@@ -736,8 +882,19 @@ h1, h2, h3, h4 { margin: 0; line-height: 1.25; letter-spacing: -.01em; }
   transition: background .18s, color .15s;
 }
 .bottomnav button:active svg { background: var(--line-2); }
-.bottomnav button.active { color: var(--accent); }
-.bottomnav button.active svg { background: var(--accent-soft); }
+/* Active tab: navy label + gold-tinted icon pill, marked by a gold indicator bar
+   pinned to the top edge — the kit stripe echoed as "you are here". */
+.bottomnav button.active { color: var(--ink); }
+.bottomnav button.active svg {
+  background: var(--gold-btn); color: var(--gold-ink);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5), 0 2px 6px rgba(200, 145, 20, .3);
+}
+.bottomnav button.active::before {
+  content: '';
+  position: absolute; top: 0; left: 50%; transform: translateX(-50%);
+  width: 30px; height: 3px; border-radius: 0 0 3px 3px;
+  background: var(--gold-btn);
+}
 
 /* Right-edge fade + chevron indicator on the bottomnav, mirroring the topnav.
    Bottom offset accounts for the safe-area padding so the fade stops above
@@ -760,9 +917,9 @@ h1, h2, h3, h4 { margin: 0; line-height: 1.25; letter-spacing: -.01em; }
 
 @media (min-width: 760px) {
   .bottomnav { display: none; }
-  /* Bottomnav is hidden at tablet+ widths, so .view is the last child of the
-     body. Extend its bottom padding to keep the last card off the home
-     indicator on iPad Pros; on phones the bottomnav handles that instead. */
+  /* Bottomnav is hidden at tablet+ widths, so .view no longer needs to reserve
+     it — just keep clear of the home indicator on iPad Pros. The fixed app bar
+     is still present, so the top reservation stays via the base rule. */
   .view { padding-bottom: calc(36px + env(safe-area-inset-bottom, 0px)); }
 }
 @media (max-width: 759px) {
