@@ -340,6 +340,26 @@ function eventRelLabel(ymd) {
   catch (e) { return ymd; }
 }
 
+// Relative marker (Today / Tomorrow / Yesterday) for a day heading, or '' when
+// the date is further out — shown as a small pill beside the full date.
+function relDayChip(ymd) {
+  const t = refToday();
+  if (ymd === t) return 'Today';
+  if (ymd === addDays(t, 1)) return 'Tomorrow';
+  if (ymd === addDays(t, -1)) return 'Yesterday';
+  return '';
+}
+
+// Shared day-section heading used identically by the News and Press feeds:
+// the canonical "Monday, 15 January 2024" date, plus an optional relative pill.
+function dayHeading(ymd) {
+  const rel = relDayChip(ymd);
+  return `<div class="day-head">
+    <span class="d-date">${esc(fullDayDate(ymd))}</span>
+    ${rel ? `<span class="d-rel">${esc(rel)}</span>` : ''}
+  </div>`;
+}
+
 /* ---- shared view helpers -------------------------------------------------- */
 
 function pageHead(title, sub) {
@@ -372,7 +392,7 @@ function renderMealsLogin(errorMsg) {
   const f = state.form;
   view().innerHTML = `
     ${pageHeadT('meals.title', 'meals.login.sub')}
-    <div class="card meals-login-card">
+    <div class="card card-gold meals-login-card">
       <div id="login-alert">${errorMsg ? `<div class="alert alert-error login-error">${ICONS.ban}<div>${esc(errorMsg)}</div></div>` : ''}</div>
       <div class="field">
         <label for="login-email">${tHtml('meals.email.label')}</label>
@@ -440,7 +460,7 @@ function renderVoucherForm() {
     </div>
     <div id="v-result"></div>
     <div id="v-mine"></div>
-    <div class="card card-pad" id="v-form-card">
+    <div class="card card-gold card-pad" id="v-form-card">
       <div id="v-alert"></div>
       <div class="field ${showAccRow ? '' : 'hidden'}" id="v-acc-row">
         <label for="v-acc">Accreditation number <span class="hint">— first request only</span></label>
@@ -813,7 +833,7 @@ function renderMyVouchers() {
   const sorted = list.slice().sort((a, b) => String(b.issuedAt).localeCompare(String(a.issuedAt)));
   host.innerHTML = `
     <div class="section-label">Your vouchers — today</div>
-    <div class="card mine-list">${sorted.map(mineRow).join('')}</div>
+    <div class="card card-gold mine-list">${sorted.map(mineRow).join('')}</div>
     <p class="mine-hint">${ICONS.info}<span>Saved on this device until end of day. Tap any voucher to show its QR at the counter.</span></p>`;
   host.querySelectorAll('[data-vid]').forEach((b) => b.addEventListener('click', () => {
     const v = state.myVouchers.find((x) => x.id === b.dataset.vid);
@@ -857,8 +877,8 @@ async function renderPress() {
 
   for (const date of Object.keys(byDate).sort()) {
     html += `<div class="day-group">
-      <div class="day-head"><span class="d-label">${esc(eventRelLabel(date))}</span><span class="d-date">${esc(longDate(date))}</span></div>
-      <div class="card">`;
+      ${dayHeading(date)}
+      <div class="card card-gold">`;
     for (const pc of byDate[date]) {
       const badge = STATUS_BADGE[pc.status] || 'badge-gray';
       html += `<div class="pc">
@@ -893,20 +913,30 @@ async function renderNews(title, sub) {
   if (!list.length) { view().innerHTML = head + pushToggleHtml() + emptyHtmlT('news.empty'); wirePushToggle(); return; }
 
   state.news = list; // kept so attachment clicks can look up the data URL
-  let html = head + pushToggleHtml() + '<div class="card">';
-  for (const n of list) {
-    html += `<div class="news-item" id="news-${esc(n.id)}">
-      <div class="news-top">
-        ${catBadge(n.category)}
-        ${n.pinned ? `<span class="badge badge-amber">Pinned</span>` : ''}
-        <span class="news-time" style="margin-left:auto">${esc(relTime(n.timestamp))}</span>
-      </div>
-      <div class="news-title">${bi(n, 'title')}</div>
-      <div class="news-body">${bi(n, 'body')}</div>
-      ${attachmentsHtml(n)}
-    </div>`;
+
+  // Group articles under daily section headers (newest day first), mirroring the
+  // Press Conferences feed. Each day is its own gold-bordered card; the per-item
+  // clock time sits under the shared full-date header.
+  const byDay = {};
+  for (const n of list) (byDay[ymdOf(n.timestamp)] = byDay[ymdOf(n.timestamp)] || []).push(n);
+
+  let html = head + pushToggleHtml();
+  for (const ymd of Object.keys(byDay).sort().reverse()) {
+    html += `<div class="day-group">${dayHeading(ymd)}<div class="card card-gold">`;
+    for (const n of byDay[ymd]) {
+      html += `<div class="news-item" id="news-${esc(n.id)}">
+        <div class="news-top">
+          ${catBadge(n.category)}
+          ${n.pinned ? `<span class="badge badge-gold">Pinned</span>` : ''}
+          <span class="news-time" style="margin-left:auto">${esc(clockTime(n.timestamp))}</span>
+        </div>
+        <div class="news-title">${bi(n, 'title')}</div>
+        <div class="news-body">${bi(n, 'body')}</div>
+        ${attachmentsHtml(n)}
+      </div>`;
+    }
+    html += '</div></div>';
   }
-  html += '</div>';
   view().innerHTML = html;
   wirePushToggle();
 
@@ -1065,7 +1095,7 @@ async function renderTransport() {
     html += `<div class="section-label">${tHtml(s.key)}</div><div class="grid grid-auto">`;
     for (const r of routes) {
       const badge = r.type === 'Stadium' ? 'badge-blue' : 'badge-green';
-      html += `<div class="card route-card">
+      html += `<div class="card card-gold route-card">
         <div class="route-head"><span class="route-name">${bi(r, 'route')}</span><span class="badge ${badge}">${esc(r.type)}</span></div>
         <div class="route-path"><span class="stop">${bi(r, 'from')}</span><span class="arrow">${ICONS.arrow}</span><span class="stop">${bi(r, 'to')}</span></div>
         <div class="route-freq">${ICONS.refresh}${bi(r, 'frequency')}</div>

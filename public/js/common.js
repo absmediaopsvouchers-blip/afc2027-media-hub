@@ -100,6 +100,20 @@ function relTime(iso) {
   catch (e) { return ''; }
 }
 
+/** "YYYY-MM-DD" for an ISO timestamp, in the local timezone (news grouping). */
+function ymdOf(iso) {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/** Clock time "14:30" for an ISO timestamp — shown per news item within a day. */
+function clockTime(iso) {
+  if (!iso) return '';
+  try { return new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }); }
+  catch (e) { return ''; }
+}
+
 /** "YYYY-MM-DD" today + offset. */
 function dayStr(offset = 0) {
   const d = new Date();
@@ -123,6 +137,19 @@ function longDate(ymd) {
   const date = new Date(y, m - 1, d);
   try { return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }); }
   catch (e) { return ymd; }
+}
+
+/** Canonical day-heading format shared by the News and Press feeds:
+ *  "Monday, 15 January 2024" (weekday, zero-padded day, long month, year).
+ *  Built in two parts so the comma is guaranteed regardless of ICU locale data. */
+function fullDayDate(ymd) {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const date = new Date(y, m - 1, d);
+  try {
+    const weekday = date.toLocaleDateString('en-GB', { weekday: 'long' });
+    const rest = date.toLocaleDateString('en-GB', { day: '2-digit', month: 'long', year: 'numeric' });
+    return `${weekday}, ${rest}`;
+  } catch (e) { return ymd; }
 }
 
 /* ---- inline SVG icons ------------------------------------------------------ */
@@ -217,11 +244,24 @@ function langByCode(code) {
   return LANGUAGES.find((l) => l.code === String(code || '').toLowerCase()) || null;
 }
 
-/** A compact flag + name chip for one language code (used on press cards). */
+// Language code → ISO 3166-1 country code for the bundled SVG flags. Native
+// Unicode flag emoji don't render on Windows (no regional-indicator glyphs), so
+// the app serves real SVG flag assets from /flags/<cc>.svg — reliable on every
+// OS (Windows, iOS, macOS, Android).
+const LANG_CC = {
+  en: 'gb', ar: 'sa', ja: 'jp', ko: 'kr', fa: 'ir', zh: 'cn', uz: 'uz', th: 'th',
+  vi: 'vn', id: 'id', hi: 'in', fr: 'fr', es: 'es', pt: 'pt', ru: 'ru', de: 'de',
+};
+
+/** A compact SVG flag + name chip for one language code (used on press cards). */
 function langChip(code) {
   const l = langByCode(code);
   if (!l) return '';
-  return `<span class="lang-chip" title="${esc(l.name)} · ${esc(l.native)}"><span class="lang-flag">${l.flag}</span><span class="lang-name">${esc(l.name)}</span></span>`;
+  const cc = LANG_CC[l.code];
+  const flag = cc
+    ? `<img class="lang-flag" src="/flags/${cc}.svg" width="20" height="15" alt="" loading="lazy" decoding="async">`
+    : '';
+  return `<span class="lang-chip" title="${esc(l.name)} · ${esc(l.native)}">${flag}<span class="lang-name">${esc(l.name)}</span></span>`;
 }
 
 /** A row of flag chips for a list of language codes; '' when none. */

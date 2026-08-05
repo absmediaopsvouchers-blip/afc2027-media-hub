@@ -11,7 +11,12 @@
        the daily voucher limits must be enforced server-side).
    ========================================================================== */
 
-const CACHE = 'media-hub-v30';
+const CACHE = 'media-hub-v40';
+
+// SVG country flags for the press-conference language chips (bundled locally so
+// they render on every OS — Windows has no Unicode flag glyphs — and offline).
+const FLAGS = ['gb', 'sa', 'jp', 'kr', 'ir', 'cn', 'uz', 'th', 'vn', 'id', 'in', 'fr', 'es', 'pt', 'ru', 'de']
+  .map((cc) => `/flags/${cc}.svg`);
 
 const SHELL = [
   '/',
@@ -25,6 +30,7 @@ const SHELL = [
   '/js/admin.js',
   '/vendor/jsqr.js',
   '/icons/icon.svg',
+  ...FLAGS,
 ];
 
 self.addEventListener('install', (event) => {
