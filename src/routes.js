@@ -63,6 +63,10 @@ const ADMIN_KEY = process.env.ADMIN_KEY;
 // Scoped secret for volunteers — voucher redemption only.
 const VOLUNTEER_KEY = process.env.VOLUNTEER_KEY;
 
+// Scoped secret for content editors — News, Press Conferences and Transport
+// CRUD only. Optional: leave unset to disable the editor role entirely.
+const EDITOR_KEY = process.env.EDITOR_KEY || '';
+
 // ---- rate limiting (R-4) ----------------------------------------------------
 // Brute-forcing the admin/volunteer key happens at the login endpoint, so that
 // gets the strictest limit. Public voucher creation gets a looser cap to stop
@@ -309,6 +313,20 @@ function requireRedeemAccess(req, res, next) {
   if (adminKey && adminKey === ADMIN_KEY) { req.role = 'admin'; return next(); }
   const volunteerKey = req.get('x-volunteer-key');
   if (volunteerKey && volunteerKey === VOLUNTEER_KEY) { req.role = 'volunteer'; return next(); }
+  return res.status(401).json({ error: 'Unauthorized — invalid key.' });
+}
+
+/**
+ * Gate CMS endpoints reserved for News / Press / Transport content. Admits the
+ * admin key (full access) or the editor key (content-only, no analytics, no
+ * exports, no branding, no reset, no client data). Editors present the key in
+ * the x-editor-key header so it can't be confused with an admin session.
+ */
+function requireContentEditor(req, res, next) {
+  const adminKey = req.get('x-admin-key');
+  if (adminKey && adminKey === ADMIN_KEY) { req.role = 'admin'; return next(); }
+  const editorKey = req.get('x-editor-key');
+  if (EDITOR_KEY && editorKey && editorKey === EDITOR_KEY) { req.role = 'editor'; return next(); }
   return res.status(401).json({ error: 'Unauthorized — invalid key.' });
 }
 
@@ -791,6 +809,7 @@ router.post('/admin/login', loginLimiter, (req, res) => {
   const key = String(req.body.key || '');
   if (key === ADMIN_KEY) return res.json({ ok: true, role: 'admin' });
   if (key === VOLUNTEER_KEY) return res.json({ ok: true, role: 'volunteer' });
+  if (EDITOR_KEY && key === EDITOR_KEY) return res.json({ ok: true, role: 'editor' });
   return res.status(401).json({ error: 'Incorrect key.' });
 });
 
@@ -1085,7 +1104,7 @@ router.delete('/locations/:id', requireAdmin, wrap(async (req, res) => {
 
 // ---- News CMS ---------------------------------------------------------------
 
-router.post('/news', requireAdmin, wrap(async (req, res) => {
+router.post('/news', requireContentEditor, wrap(async (req, res) => {
   const att = validateAttachments(req.body.attachments);
   if (!att.ok) return res.status(400).json({ error: att.error });
   const item = {
@@ -1106,7 +1125,7 @@ router.post('/news', requireAdmin, wrap(async (req, res) => {
   res.status(201).json({ ...item, push: pushResult });
 }));
 
-router.put('/news/:id', requireAdmin, wrap(async (req, res) => {
+router.put('/news/:id', requireContentEditor, wrap(async (req, res) => {
   const fields = {};
   for (const f of ['title', 'body', 'category']) {
     if (req.body[f] !== undefined) fields[f] = String(req.body[f]).trim();
@@ -1123,7 +1142,7 @@ router.put('/news/:id', requireAdmin, wrap(async (req, res) => {
   res.json(updated);
 }));
 
-router.delete('/news/:id', requireAdmin, wrap(async (req, res) => {
+router.delete('/news/:id', requireContentEditor, wrap(async (req, res) => {
   const ok = await store.deleteNews(req.params.id);
   if (!ok) return res.status(404).json({ error: 'News item not found.' });
   res.json({ ok: true });
@@ -1266,7 +1285,7 @@ function sanitizeLangCodes(raw) {
   return out;
 }
 
-router.post('/press-conferences', requireAdmin, wrap(async (req, res) => {
+router.post('/press-conferences', requireContentEditor, wrap(async (req, res) => {
   const item = {
     id: uid('PC'),
     date: String(req.body.date || '').trim(),
@@ -1282,7 +1301,7 @@ router.post('/press-conferences', requireAdmin, wrap(async (req, res) => {
   res.status(201).json(item);
 }));
 
-router.put('/press-conferences/:id', requireAdmin, wrap(async (req, res) => {
+router.put('/press-conferences/:id', requireContentEditor, wrap(async (req, res) => {
   const fields = {};
   for (const f of ['date', 'time', 'team', 'room', 'status', 'note']) {
     if (req.body[f] !== undefined) fields[f] = String(req.body[f]).trim();
@@ -1294,7 +1313,7 @@ router.put('/press-conferences/:id', requireAdmin, wrap(async (req, res) => {
   res.json(updated);
 }));
 
-router.delete('/press-conferences/:id', requireAdmin, wrap(async (req, res) => {
+router.delete('/press-conferences/:id', requireContentEditor, wrap(async (req, res) => {
   const ok = await store.deletePress(req.params.id);
   if (!ok) return res.status(404).json({ error: 'Press conference not found.' });
   res.json({ ok: true });
@@ -1304,7 +1323,7 @@ router.delete('/press-conferences/:id', requireAdmin, wrap(async (req, res) => {
 
 const TRANSPORT_TYPES = ['Stadium', 'Training'];
 
-router.post('/transport', requireAdmin, wrap(async (req, res) => {
+router.post('/transport', requireContentEditor, wrap(async (req, res) => {
   const type = TRANSPORT_TYPES.includes(String(req.body.type || '').trim())
     ? String(req.body.type).trim()
     : 'Stadium';
@@ -1326,7 +1345,7 @@ router.post('/transport', requireAdmin, wrap(async (req, res) => {
   res.status(201).json(item);
 }));
 
-router.put('/transport/:id', requireAdmin, wrap(async (req, res) => {
+router.put('/transport/:id', requireContentEditor, wrap(async (req, res) => {
   const fields = {};
   for (const f of ['route', 'from', 'to', 'frequency', 'firstDeparture', 'lastDeparture', 'duration', 'notes']) {
     if (req.body[f] !== undefined) fields[f] = String(req.body[f]).trim();
@@ -1344,10 +1363,10 @@ router.put('/transport/:id', requireAdmin, wrap(async (req, res) => {
   res.json(updated);
 }));
 
-router.delete('/transport/:id', requireAdmin, wrap(async (req, res) => {
+router.delete('/transport/:id', requireContentEditor, wrap(async (req, res) => {
   const ok = await store.deleteTransport(req.params.id);
   if (!ok) return res.status(404).json({ error: 'Shuttle route not found.' });
   res.json({ ok: true });
 }));
 
-module.exports = { router, ADMIN_KEY, VOLUNTEER_KEY };
+module.exports = { router, ADMIN_KEY, VOLUNTEER_KEY, EDITOR_KEY };

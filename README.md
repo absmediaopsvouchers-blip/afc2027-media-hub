@@ -163,6 +163,7 @@ in your cloud host's dashboard. **Nothing is required for local file mode.**
 | `DATABASE_URL` | no | Postgres or Mongo connection string. **Unset → local JSON file store.** |
 | `ADMIN_KEY` | recommended | Protects `/admin` and admin APIs. Default `afc2027-media` — **change it for production.** |
 | `VOLUNTEER_KEY` | recommended | Scoped key for volunteers — unlocks only the voucher redeemer. Default `afc2027-volunteer` — **change it for production.** |
+| `EDITOR_KEY` | no | Scoped key for content editors — unlocks News, Press Conferences and Transport CRUD only (no analytics, exports, branding or reset). Leave blank to disable the editor role. |
 | `EVENT_TIMEZONE` | no | IANA timezone for the daily calendar-day reset, e.g. `Asia/Riyadh`. Default `Asia/Riyadh`. |
 
 ---

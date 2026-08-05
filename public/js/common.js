@@ -13,6 +13,8 @@ const Admin = {
   role() { return sessionStorage.getItem('mh.adminRole') || 'admin'; },
   setRole(r) { sessionStorage.setItem('mh.adminRole', r); },
   isVolunteer() { return this.role() === 'volunteer'; },
+  isEditor() { return this.role() === 'editor'; },
+  isAdmin() { return this.role() === 'admin'; },
   clear() { sessionStorage.removeItem('mh.adminKey'); sessionStorage.removeItem('mh.adminRole'); },
 };
 
@@ -24,7 +26,12 @@ const API = {
       headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(body);
     }
-    if (admin) headers[Admin.isVolunteer() ? 'x-volunteer-key' : 'x-admin-key'] = Admin.key();
+    if (admin) {
+      const headerName = Admin.isVolunteer() ? 'x-volunteer-key'
+        : Admin.isEditor() ? 'x-editor-key'
+        : 'x-admin-key';
+      headers[headerName] = Admin.key();
+    }
 
     let res;
     try {

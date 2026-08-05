@@ -135,8 +135,34 @@ function init() {
 
 /* ---- login gate ----------------------------------------------------------- */
 
+/**
+ * Paint a small badge next to the app-bar Lock button showing the current role
+ * ("Editor" / "Volunteer") — full admins get no badge so the header stays
+ * clean. Rebuilds in place; safe to call on every render.
+ */
+function renderRoleBadge() {
+  const bar = document.querySelector('.appbar-right');
+  if (!bar) return;
+  const existing = document.getElementById('role-badge');
+  if (existing) existing.remove();
+  let label = '';
+  let cls = '';
+  if (Admin.isEditor()) { label = 'Editor'; cls = 'role-badge role-badge-editor'; }
+  else if (Admin.isVolunteer()) { label = 'Volunteer'; cls = 'role-badge role-badge-volunteer'; }
+  if (!label) return;
+  const chip = document.createElement('span');
+  chip.id = 'role-badge';
+  chip.className = cls;
+  chip.title = `Signed in as ${label} — limited access`;
+  chip.innerHTML = `${ICONS.shield}<span>${esc(label)}</span>`;
+  const logout = document.getElementById('logout-btn');
+  bar.insertBefore(chip, logout);
+}
+
 function showLogin(err) {
   teardownTransients();
+  const badge = document.getElementById('role-badge');
+  if (badge) badge.remove();
   document.getElementById('logout-btn').style.display = 'none';
   view().innerHTML = `
     <div class="login-wrap">
@@ -158,6 +184,7 @@ function showLogin(err) {
       Admin.setKey(key);
       Admin.setRole(r.role || 'admin');
       if (Admin.isVolunteer()) adminState.tab = 'redeem';
+      else if (Admin.isEditor()) adminState.tab = 'news';
       showDashboard();
     } catch (e) {
       showLogin('Incorrect key. Please try again.');
@@ -169,13 +196,22 @@ function showLogin(err) {
   input.focus();
 }
 
+// Content-editor role: News, Press Conferences and Transport CRUD only. No
+// analytics, exports, branding, tabs, categories, venues, master lists, or the
+// danger-zone reset.
+const EDITOR_TAB_IDS = ['news', 'press', 'transport'];
+
 function visibleTabs() {
-  return Admin.isVolunteer() ? ADMIN_TABS.filter((t) => t.id === 'redeem') : ADMIN_TABS;
+  if (Admin.isVolunteer()) return ADMIN_TABS.filter((t) => t.id === 'redeem');
+  if (Admin.isEditor()) return ADMIN_TABS.filter((t) => EDITOR_TAB_IDS.includes(t.id));
+  return ADMIN_TABS;
 }
 
 function showDashboard() {
   document.getElementById('logout-btn').style.display = '';
   if (Admin.isVolunteer()) adminState.tab = 'redeem';
+  else if (Admin.isEditor() && !EDITOR_TAB_IDS.includes(adminState.tab)) adminState.tab = 'news';
+  renderRoleBadge();
   const tabs = visibleTabs();
   view().innerHTML = `
     <div class="admin-tabs" id="admin-tabs">
@@ -778,17 +814,19 @@ async function renderNewsMgr() {
     <div class="admin-head">
       <h2>News manager</h2>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button class="btn btn-sm" id="news-push-test" title="Send a test push notification to every subscribed browser">
+        ${Admin.isAdmin() ? `<button class="btn btn-sm" id="news-push-test" title="Send a test push notification to every subscribed browser">
           ${ICONS.bell || ICONS.info}<span id="news-push-test-label">Send test push</span>
-        </button>
+        </button>` : ''}
         <button class="btn btn-primary btn-sm" id="news-add">${ICONS.plus}<span>Add update</span></button>
       </div>
     </div>
     <div id="news-editor"></div>
     <div class="card" id="news-list">${loadingHtml()}</div>`;
   document.getElementById('news-add').addEventListener('click', () => openNewsEditor(null));
-  document.getElementById('news-push-test').addEventListener('click', sendTestPush);
-  refreshPushStatus();
+  if (Admin.isAdmin()) {
+    document.getElementById('news-push-test').addEventListener('click', sendTestPush);
+    refreshPushStatus();
+  }
   await loadNews();
 }
 

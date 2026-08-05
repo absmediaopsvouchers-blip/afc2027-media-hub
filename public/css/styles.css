@@ -205,6 +205,20 @@ h1, h2, h3, h4 { margin: 0; line-height: 1.25; letter-spacing: -.01em; }
 .appbar-link:hover { background: rgba(255, 255, 255, .2); }
 .appbar-link svg { width: 16px; height: 16px; }
 
+/* Role chip in the app bar — signals a scoped login (Editor / Volunteer) so
+   the user always knows what they can and can't do. Full admins get no chip. */
+.role-badge {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 11px; border-radius: 999px;
+  font-size: .78rem; font-weight: 700; letter-spacing: .02em;
+  text-transform: uppercase;
+  border: 1px solid rgba(255, 255, 255, .28);
+  color: #fff;
+}
+.role-badge svg { width: 14px; height: 14px; }
+.role-badge-editor    { background: rgba(47, 107, 255, .35); border-color: rgba(120, 165, 255, .55); }
+.role-badge-volunteer { background: rgba(34, 160, 118, .35); border-color: rgba(120, 210, 175, .55); }
+
 /* Top nav (tabs in the appbar). Scrolls horizontally when the tab set is
    wider than the space between brand and admin — required on tablets where
    longer custom tabs like "Tournament Info" would otherwise overflow the row
