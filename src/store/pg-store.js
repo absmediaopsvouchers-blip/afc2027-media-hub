@@ -199,6 +199,26 @@ async function migrate() {
       expires_at  TIMESTAMPTZ NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_staff_sessions_staff ON staff_sessions (staff_id);
+    CREATE TABLE IF NOT EXISTS venue_daily_quotas (
+      id               TEXT PRIMARY KEY,
+      venue_id         TEXT NOT NULL,
+      date             TEXT NOT NULL,
+      meal_type        TEXT NOT NULL,
+      allocated_limit  INTEGER NOT NULL DEFAULT 0,
+      created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+      CONSTRAINT uq_venue_quota UNIQUE (venue_id, date, meal_type)
+    );
+    CREATE INDEX IF NOT EXISTS idx_venue_quotas_date ON venue_daily_quotas (date);
+    CREATE TABLE IF NOT EXISTS venue_matchdays (
+      id         TEXT PRIMARY KEY,
+      venue_id   TEXT NOT NULL,
+      date       TEXT NOT NULL,
+      note       TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      CONSTRAINT uq_matchday UNIQUE (venue_id, date)
+    );
+    CREATE INDEX IF NOT EXISTS idx_matchdays_date ON venue_matchdays (date);
   `);
 }
 
@@ -898,6 +918,121 @@ async function pruneStaffSessions(nowIso) {
   await q('DELETE FROM staff_sessions WHERE expires_at <= $1', [nowIso || new Date().toISOString()]);
 }
 
+// ---- venue daily quotas + matchdays -----------------------------------------
+
+function toQuota(r) {
+  if (!r) return null;
+  return {
+    id: r.id, venueId: r.venue_id, date: r.date, mealType: r.meal_type,
+    allocatedLimit: r.allocated_limit,
+    createdAt: iso(r.created_at), updatedAt: iso(r.updated_at),
+  };
+}
+function toMatchday(r) {
+  if (!r) return null;
+  return { id: r.id, venueId: r.venue_id, date: r.date, note: r.note || '', createdAt: iso(r.created_at) };
+}
+
+async function listVenueQuotas(filter) {
+  filter = filter || {};
+  if (filter.date) {
+    const { rows } = await q('SELECT * FROM venue_daily_quotas WHERE date = $1 ORDER BY venue_id, meal_type', [filter.date]);
+    return rows.map(toQuota);
+  }
+  if (filter.venueId) {
+    const { rows } = await q('SELECT * FROM venue_daily_quotas WHERE venue_id = $1 ORDER BY date, meal_type', [filter.venueId]);
+    return rows.map(toQuota);
+  }
+  const { rows } = await q('SELECT * FROM venue_daily_quotas ORDER BY date, venue_id, meal_type');
+  return rows.map(toQuota);
+}
+
+async function getVenueQuota({ venueId, date, mealType }) {
+  const { rows } = await q(
+    'SELECT * FROM venue_daily_quotas WHERE venue_id = $1 AND date = $2 AND meal_type = $3',
+    [venueId, date, mealType]
+  );
+  return toQuota(rows[0]);
+}
+
+async function upsertVenueQuota({ venueId, date, mealType, allocatedLimit }) {
+  const id = 'VQ-' + Math.random().toString(36).slice(2, 8).toUpperCase();
+  const { rows } = await q(
+    `INSERT INTO venue_daily_quotas (id, venue_id, date, meal_type, allocated_limit)
+     VALUES ($1,$2,$3,$4,$5)
+     ON CONFLICT (venue_id, date, meal_type)
+       DO UPDATE SET allocated_limit = EXCLUDED.allocated_limit, updated_at = now()
+     RETURNING *`,
+    [id, venueId, date, mealType, allocatedLimit]
+  );
+  return toQuota(rows[0]);
+}
+
+async function topupVenueQuota({ venueId, date, mealType, amount }) {
+  const id = 'VQ-' + Math.random().toString(36).slice(2, 8).toUpperCase();
+  const { rows } = await q(
+    `INSERT INTO venue_daily_quotas (id, venue_id, date, meal_type, allocated_limit)
+     VALUES ($1,$2,$3,$4,GREATEST(0, $5))
+     ON CONFLICT (venue_id, date, meal_type)
+       DO UPDATE SET allocated_limit = GREATEST(0, venue_daily_quotas.allocated_limit + $5), updated_at = now()
+     RETURNING *`,
+    [id, venueId, date, mealType, amount]
+  );
+  return toQuota(rows[0]);
+}
+
+async function deleteVenueQuota(id) {
+  const { rowCount } = await q('DELETE FROM venue_daily_quotas WHERE id = $1', [id]);
+  return rowCount > 0;
+}
+
+async function countVouchersFor({ venueId, date, mealType }) {
+  const { rows } = await q(
+    'SELECT COUNT(*)::int AS n FROM vouchers WHERE location_id = $1 AND date = $2 AND meal_type = $3',
+    [venueId, date, mealType]
+  );
+  return rows[0].n;
+}
+
+async function listMatchdays(filter) {
+  filter = filter || {};
+  if (filter.venueId && filter.date) {
+    const { rows } = await q('SELECT * FROM venue_matchdays WHERE venue_id = $1 AND date = $2', [filter.venueId, filter.date]);
+    return rows.map(toMatchday);
+  }
+  if (filter.venueId) {
+    const { rows } = await q('SELECT * FROM venue_matchdays WHERE venue_id = $1 ORDER BY date', [filter.venueId]);
+    return rows.map(toMatchday);
+  }
+  if (filter.date) {
+    const { rows } = await q('SELECT * FROM venue_matchdays WHERE date = $1 ORDER BY venue_id', [filter.date]);
+    return rows.map(toMatchday);
+  }
+  const { rows } = await q('SELECT * FROM venue_matchdays ORDER BY date, venue_id');
+  return rows.map(toMatchday);
+}
+
+async function hasMatchday({ venueId, date }) {
+  const { rows } = await q('SELECT 1 FROM venue_matchdays WHERE venue_id = $1 AND date = $2 LIMIT 1', [venueId, date]);
+  return rows.length > 0;
+}
+
+async function addMatchday({ venueId, date, note }) {
+  const id = 'MD-' + Math.random().toString(36).slice(2, 8).toUpperCase();
+  const { rows } = await q(
+    `INSERT INTO venue_matchdays (id, venue_id, date, note) VALUES ($1,$2,$3,$4)
+     ON CONFLICT (venue_id, date) DO UPDATE SET note = COALESCE(NULLIF(EXCLUDED.note,''), venue_matchdays.note)
+     RETURNING *`,
+    [id, venueId, date, String(note || '')]
+  );
+  return toMatchday(rows[0]);
+}
+
+async function deleteMatchday(id) {
+  const { rowCount } = await q('DELETE FROM venue_matchdays WHERE id = $1', [id]);
+  return rowCount > 0;
+}
+
 module.exports = {
   backend,
   init,
@@ -968,4 +1103,14 @@ module.exports = {
   getStaffSession,
   deleteStaffSession,
   pruneStaffSessions,
+  listVenueQuotas,
+  getVenueQuota,
+  upsertVenueQuota,
+  topupVenueQuota,
+  deleteVenueQuota,
+  countVouchersFor,
+  listMatchdays,
+  hasMatchday,
+  addMatchday,
+  deleteMatchday,
 };

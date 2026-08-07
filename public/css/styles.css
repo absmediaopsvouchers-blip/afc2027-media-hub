@@ -472,6 +472,13 @@ h1, h2, h3, h4 { margin: 0; line-height: 1.25; letter-spacing: -.01em; }
   color: var(--gold-ink);
 }
 .seg button.active .seg-sub { color: var(--gold-text); }
+.seg button.seg-exhausted,
+.seg button[disabled] {
+  opacity: .55; cursor: not-allowed; background: var(--surface-2);
+  border-style: dashed; text-decoration: line-through;
+}
+.seg button.seg-exhausted:hover,
+.seg button[disabled]:hover { border-color: var(--line); }
 
 /* =============================================================================
    Buttons

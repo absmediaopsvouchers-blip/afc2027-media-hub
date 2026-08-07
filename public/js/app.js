@@ -522,11 +522,41 @@ function locationOptions(selectedId) {
     if (!locs.length) continue;
     html += `<optgroup label="${esc(groups[type])}">`;
     for (const l of locs) {
-      html += `<option value="${esc(l.id)}" ${l.id === selectedId ? 'selected' : ''}>${esc(l.name)}</option>`;
+      // Stadiums on non-matchdays are shown but disabled, so the operator sees
+      // the venue exists and understands why it's unavailable.
+      const closed = l.operatingToday === false;
+      const suffix = closed ? ' — closed today' : quotaSuffix(l);
+      const disabledAttr = (closed || allMealsExhausted(l)) ? 'disabled' : '';
+      html += `<option value="${esc(l.id)}" ${l.id === selectedId ? 'selected' : ''} ${disabledAttr}>${esc(l.name)}${esc(suffix)}</option>`;
     }
     html += '</optgroup>';
   }
   return html;
+}
+
+/** " · 12 left" / " · full" / '' — an at-a-glance quota hint on the option label. */
+function quotaSuffix(loc) {
+  const meals = loc.allowedMeals || [];
+  const parts = [];
+  let allSet = meals.length > 0;
+  let allExhausted = meals.length > 0;
+  for (const meal of meals) {
+    const q = loc.quotas && loc.quotas[meal];
+    if (!q || q.unlimited) { allSet = false; allExhausted = false; break; }
+    if (!q.exhausted) allExhausted = false;
+  }
+  if (allSet && allExhausted) return ' — quota fully claimed';
+  return '';
+}
+
+function allMealsExhausted(loc) {
+  const meals = loc.allowedMeals || [];
+  if (!meals.length) return false;
+  for (const meal of meals) {
+    const q = loc.quotas && loc.quotas[meal];
+    if (!q || q.unlimited || !q.exhausted) return false;
+  }
+  return true;
 }
 
 // Display metadata for each meal type. The set of meals a venue offers comes
@@ -542,23 +572,72 @@ function mealsFor(locationId) {
   return (loc && loc.allowedMeals) ? loc.allowedMeals : [];
 }
 
-function mealSegHtml(allowed, selected) {
+function mealSegHtml(allowed, selected, loc) {
   return allowed.map((v) => {
     const m = MEAL_META[v] || { label: v, sub: '' };
-    return `<button type="button" data-meal="${esc(v)}" class="${v === selected ? 'active' : ''}">
-       <span>${esc(m.label)}</span><span class="seg-sub">${esc(m.sub)}</span>
+    const q = loc && loc.quotas && loc.quotas[v];
+    const exhausted = q && !q.unlimited && q.exhausted;
+    const remainingSub = q && !q.unlimited ? `${q.remaining} of ${q.allocatedLimit} left` : m.sub;
+    const disabled = exhausted ? 'disabled' : '';
+    return `<button type="button" data-meal="${esc(v)}" ${disabled}
+       class="${v === selected ? 'active' : ''} ${exhausted ? 'seg-exhausted' : ''}"
+       title="${exhausted ? "Today's quota is fully claimed." : ''}">
+       <span>${esc(m.label)}</span><span class="seg-sub">${esc(remainingSub)}</span>
      </button>`;
   }).join('');
 }
 
 function updateMeals(locationId) {
+  const loc = state.locations.find((l) => l.id === locationId);
   const allowed = mealsFor(locationId);
-  if (!allowed.includes(state.form.meal)) state.form.meal = allowed[0] || '';
+  // If the current meal is exhausted, prefer the first meal that still has room.
+  const isPickable = (meal) => {
+    const q = loc && loc.quotas && loc.quotas[meal];
+    return !(q && !q.unlimited && q.exhausted);
+  };
+  if (!allowed.includes(state.form.meal) || !isPickable(state.form.meal)) {
+    state.form.meal = allowed.find(isPickable) || allowed[0] || '';
+  }
   const host = document.getElementById('v-meal');
   if (!host) return;
   host.innerHTML = allowed.length
-    ? mealSegHtml(allowed, state.form.meal)
+    ? mealSegHtml(allowed, state.form.meal, loc)
     : '<div class="muted" style="font-size:.9rem;padding:4px 2px">No meals are offered at this location.</div>';
+  updateVenueGate(loc);
+}
+
+/**
+ * Show the appropriate warning banner for the selected venue: a stadium closed
+ * for the day, or a venue whose quota is fully claimed. The submit button is
+ * disabled when there's no valid path forward.
+ */
+function updateVenueGate(loc) {
+  const submit = document.getElementById('v-submit');
+  if (!loc) { vClearAlert(); if (submit) submit.disabled = false; return; }
+
+  if (loc.type === 'Stadium' && loc.operatingToday === false) {
+    vAlert('quota', 'This venue is closed for catering today as there is no match scheduled.');
+    if (submit) submit.disabled = true;
+    return;
+  }
+
+  const allExhausted = allMealsExhausted(loc);
+  if (allExhausted) {
+    vAlert('quota', "Sorry, today's meal voucher quota for this venue has been fully claimed. Please check back later or visit the Media Desk.");
+    if (submit) submit.disabled = true;
+    return;
+  }
+
+  // Selected meal exhausted (but at least one other meal at this venue still has room).
+  const q = loc.quotas && loc.quotas[state.form.meal];
+  if (q && !q.unlimited && q.exhausted) {
+    vAlert('warn', `Today's ${MEAL_META[state.form.meal] ? MEAL_META[state.form.meal].label : state.form.meal} quota at ${loc.name} is fully claimed. Choose another meal type or venue.`);
+    if (submit) submit.disabled = true;
+    return;
+  }
+
+  vClearAlert();
+  if (submit) submit.disabled = false;
 }
 
 function wireVoucherForm() {
@@ -626,8 +705,16 @@ function showUnknown() {
 function vAlert(type, msg) {
   const a = document.getElementById('v-alert');
   if (!a) return;
-  const cls = type === 'warn' ? 'alert-warn' : type === 'success' ? 'alert-success' : type === 'info' ? 'alert-info' : 'alert-error';
-  const icon = type === 'error' ? ICONS.ban : type === 'warn' ? ICONS.alert : type === 'success' ? ICONS.check : ICONS.info;
+  const cls = type === 'warn' ? 'alert-warn'
+    : type === 'success' ? 'alert-success'
+    : type === 'info' ? 'alert-info'
+    : type === 'quota' ? 'alert-quota'
+    : 'alert-error';
+  const icon = type === 'error' ? ICONS.ban
+    : type === 'warn' ? ICONS.alert
+    : type === 'success' ? ICONS.check
+    : type === 'quota' ? ICONS.info
+    : ICONS.info;
   a.innerHTML = `<div class="alert ${cls}">${icon}<div>${esc(msg)}</div></div>`;
 }
 function vClearAlert() { const a = document.getElementById('v-alert'); if (a) a.innerHTML = ''; }
@@ -673,6 +760,16 @@ async function submitVoucher() {
       addMyVoucher(e.data.voucher);
       showTicket(e.data.voucher, false);
       toast('Voucher already issued for this meal today.', 'info');
+    } else if (e.code === 'QUOTA_EXHAUSTED' || e.code === 'STADIUM_CLOSED') {
+      vAlert('quota', e.message);
+      // Refresh locations so the UI reflects the new sold-out / closed state.
+      API.get('/locations').then((locs) => {
+        state.locations = locs || state.locations;
+        updateMeals(state.form.locationId);
+        // Rebuild the location dropdown so the option's suffix updates too.
+        const sel = document.getElementById('v-location');
+        if (sel) sel.innerHTML = locationOptions(state.form.locationId);
+      }).catch(() => {});
     } else {
       vAlert('error', e.message);
     }

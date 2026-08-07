@@ -77,6 +77,19 @@ function getSeedData() {
     // clears expired ones on next login); each row is { token, staffId, expiresAt }.
     staffSessions: [],
 
+    // Per-venue daily catering quotas. Row: { id, venueId, date, mealType,
+    // allocatedLimit, createdAt, updatedAt }. Uniqueness on (venueId, date,
+    // mealType). Absent row = unlimited (opt-in enforcement); present row = a
+    // hard cap on the number of vouchers that can be generated for that
+    // venue/day/meal. `generated_count` is derived from the vouchers table at
+    // read time so it never drifts out of sync with the source of truth.
+    venueDailyQuotas: [],
+
+    // Stadium operational calendar. Row: { id, venueId, date, note?, createdAt }.
+    // Stadium-type venues are catering-restricted to dates that have a matching
+    // row; MMC and Training-site venues ignore this list.
+    venueMatchdays: [],
+
     // Managed content categories (used by the News feed). Admin-editable so new
     // categories can be added without code changes. Each has a display colour.
     categories: [

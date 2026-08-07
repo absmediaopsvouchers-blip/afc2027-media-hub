@@ -513,11 +513,50 @@ router.get('/meta', wrap(async (req, res) => {
   res.json({ ...meta, timezone: eventTimezone(), today: todayInTz() });
 }));
 
-// Venues, each annotated with the meal types it offers so the client can build
-// the meal selector dynamically.
+// Venues, each annotated with the meal types it offers plus today's operating
+// window (matchday for stadiums) and per-meal quota state, so the client can
+// build the meal selector, grey-out closed stadiums, and warn on exhausted
+// quotas without a second round-trip.
 router.get('/locations', wrap(async (req, res) => {
-  const locations = await store.listLocations();
-  res.json(locations.map((l) => ({ ...l, allowedMeals: allowedMeals(l.type) })));
+  const today = todayInTz();
+  const [locations, quotas, matchdays] = await Promise.all([
+    store.listLocations(),
+    store.listVenueQuotas({ date: today }),
+    store.listMatchdays({ date: today }),
+  ]);
+  const matchdaySet = new Set(matchdays.map((m) => m.venueId));
+
+  const enriched = await Promise.all(locations.map(async (l) => {
+    const meals = allowedMeals(l.type);
+    const isStadium = l.type === 'Stadium';
+    const isOperatingToday = isStadium ? matchdaySet.has(l.id) : true;
+    const closedReason = (isStadium && !isOperatingToday)
+      ? 'This venue is closed for catering today as there is no match scheduled.'
+      : '';
+    // Per-meal quota snapshot for today. { Lunch: {allocated, generated, remaining}, ... }
+    const quotaSnap = {};
+    for (const meal of meals) {
+      const row = quotas.find((r) => r.venueId === l.id && r.mealType === meal);
+      if (!row) { quotaSnap[meal] = { unlimited: true }; continue; }
+      const generated = await store.countVouchersFor({ venueId: l.id, date: today, mealType: meal });
+      const remaining = Math.max(0, row.allocatedLimit - generated);
+      quotaSnap[meal] = {
+        unlimited: false,
+        allocatedLimit: row.allocatedLimit,
+        generatedCount: generated,
+        remaining,
+        exhausted: remaining <= 0,
+      };
+    }
+    return {
+      ...l,
+      allowedMeals: meals,
+      operatingToday: isOperatingToday,
+      closedReason,
+      quotas: quotaSnap,
+    };
+  }));
+  res.json(enriched);
 }));
 
 // Lets the client hide the accreditation field for returning users. Returns
@@ -656,6 +695,31 @@ router.post('/vouchers', voucherLimiter, wrap(async (req, res) => {
   const eligibility = checkEligibility({ existing: existingAtLocation, location, mealType });
   if (!eligibility.ok) {
     return res.status(409).json({ code: eligibility.code, error: eligibility.message });
+  }
+
+  // --- Matchday gate: stadium venues only operate on scheduled matchdays. ---
+  if (location.type === 'Stadium') {
+    const open = await store.hasMatchday({ venueId: location.id, date });
+    if (!open) {
+      return res.status(409).json({
+        code: 'STADIUM_CLOSED',
+        error: 'This venue is closed for catering today as there is no match scheduled.',
+      });
+    }
+  }
+
+  // --- Venue daily quota: when an admin has set an allocated_limit for this
+  // venue/date/meal, refuse to generate more than that many vouchers. Absent
+  // row = unlimited (opt-in enforcement). ---
+  const quota = await store.getVenueQuota({ venueId: location.id, date, mealType });
+  if (quota) {
+    const generated = await store.countVouchersFor({ venueId: location.id, date, mealType });
+    if (generated >= quota.allocatedLimit) {
+      return res.status(409).json({
+        code: 'QUOTA_EXHAUSTED',
+        error: "Sorry, today's meal voucher quota for this venue has been fully claimed. Please check back later or visit the Media Desk.",
+      });
+    }
   }
 
   // --- Issue. ---
@@ -1005,6 +1069,178 @@ router.put('/admin/staff/:id', requireAdmin, wrap(async (req, res) => {
   const updated = await store.updateStaffAccount(existing.id, updates);
   await logAudit('staff-updated', `Updated staff account "${updated.username}" (${updated.role} @ ${updated.venueName}).`, req.body.admin);
   res.json(publicStaff(updated));
+}));
+
+/**
+ * Gate the quota management endpoints. Full admins can see & manage every
+ * venue; caterer staff accounts can see & top up ONLY their own assigned
+ * venue. Volunteers and editors have no access.
+ */
+async function requireQuotaAccess(req, res, next) {
+  const staffToken = req.get('x-staff-token');
+  if (staffToken) {
+    try {
+      const session = await store.getStaffSession(staffToken);
+      if (!session || (session.expiresAt || '') <= new Date().toISOString()) {
+        return res.status(401).json({ code: 'STAFF_SESSION_EXPIRED', error: 'Your session has expired. Please sign in again.' });
+      }
+      const staff = await store.getStaffAccount(session.staffId);
+      if (!staff || staff.active === false || staff.role !== 'caterer') {
+        return res.status(403).json({ error: 'Caterer or administrator access is required to manage quotas.' });
+      }
+      req.role = 'staff';
+      req.staff = staff;
+      return next();
+    } catch (err) {
+      console.error('[quota-access] session lookup failed:', err.message);
+      return res.status(500).json({ error: 'Server error. Please try again.' });
+    }
+  }
+  const adminKey = req.get('x-admin-key');
+  if (adminKey && adminKey === ADMIN_KEY) { req.role = 'admin'; return next(); }
+  return res.status(401).json({ error: 'Unauthorized.' });
+}
+
+// ---- Venue quotas + matchdays ----------------------------------------------
+
+const MEAL_TYPES_ALL = ['Lunch', 'Dinner', 'Meal'];
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Enrich a raw quota row with the venue name + live generated count. */
+async function decorateQuota(row) {
+  const venue = await store.getLocation(row.venueId);
+  const generated = await store.countVouchersFor({ venueId: row.venueId, date: row.date, mealType: row.mealType });
+  const remaining = Math.max(0, (row.allocatedLimit || 0) - generated);
+  return {
+    ...row,
+    venueName: venue ? venue.name : row.venueId,
+    venueType: venue ? venue.type : '',
+    generatedCount: generated,
+    remaining,
+    exhausted: remaining <= 0,
+  };
+}
+
+router.get('/admin/venue-quotas', requireQuotaAccess, wrap(async (req, res) => {
+  const date = String(req.query.date || todayInTz());
+  if (!DATE_RE.test(date)) return res.status(400).json({ error: 'Invalid date.' });
+  const filter = { date };
+  if (req.staff) filter.venueId = req.staff.venueId; // caterer: scope to own venue
+  const rows = await store.listVenueQuotas(filter);
+  const decorated = await Promise.all(rows.map(decorateQuota));
+
+  // Also surface unset venues so the admin can see "no quota configured yet"
+  // and quickly add one — but only for MMC & Stadium types that actually
+  // offer meals (Training sites are excluded from catering).
+  const allVenues = await store.listLocations();
+  const matchdaysToday = req.staff
+    ? [{ venueId: req.staff.venueId, date }]  // caterer only needs their own
+    : await store.listMatchdays({ date });
+  const matchdaySet = new Set(matchdaysToday.map((m) => m.venueId));
+  const venuesInScope = allVenues.filter((v) => {
+    if (req.staff && v.id !== req.staff.venueId) return false;
+    return allowedMeals(v.type).length > 0;
+  });
+
+  res.json({
+    date,
+    quotas: decorated,
+    venues: venuesInScope.map((v) => ({
+      id: v.id, name: v.name, type: v.type,
+      allowedMeals: allowedMeals(v.type),
+      operatingToday: v.type === 'Stadium' ? matchdaySet.has(v.id) : true,
+    })),
+    scope: req.staff ? 'caterer' : 'admin',
+  });
+}));
+
+router.put('/admin/venue-quotas', requireQuotaAccess, wrap(async (req, res) => {
+  // Admin-only: hard-set the allocated_limit for a slot.
+  if (req.role !== 'admin') return res.status(403).json({ error: 'Only administrators may hard-set a quota. Caterers may top up.' });
+  const venueId = String(req.body.venueId || '').trim();
+  const date = String(req.body.date || '').trim();
+  const mealType = String(req.body.mealType || '').trim();
+  const allocatedLimit = Math.round(Number(req.body.allocatedLimit));
+  if (!venueId || !DATE_RE.test(date) || !MEAL_TYPES_ALL.includes(mealType)) {
+    return res.status(400).json({ error: 'Provide venueId, date (YYYY-MM-DD) and a valid mealType.' });
+  }
+  if (!Number.isFinite(allocatedLimit) || allocatedLimit < 0 || allocatedLimit > 100000) {
+    return res.status(400).json({ error: 'allocatedLimit must be a non-negative integer.' });
+  }
+  const venue = await store.getLocation(venueId);
+  if (!venue) return res.status(404).json({ error: 'Venue not found.' });
+  if (!allowedMeals(venue.type).includes(mealType)) {
+    return res.status(400).json({ error: `${mealType} is not a valid meal at ${venue.name}.` });
+  }
+  const row = await store.upsertVenueQuota({ venueId, date, mealType, allocatedLimit });
+  await logAudit('quota-set', `${venue.name} · ${date} · ${mealType} → ${allocatedLimit}`, req.body.admin || (req.staff && req.staff.username));
+  res.json(await decorateQuota(row));
+}));
+
+router.post('/admin/venue-quotas/topup', requireQuotaAccess, wrap(async (req, res) => {
+  const venueId = String(req.body.venueId || '').trim();
+  const date = String(req.body.date || '').trim();
+  const mealType = String(req.body.mealType || '').trim();
+  const amount = Math.round(Number(req.body.amount));
+  if (!venueId || !DATE_RE.test(date) || !MEAL_TYPES_ALL.includes(mealType)) {
+    return res.status(400).json({ error: 'Provide venueId, date (YYYY-MM-DD) and a valid mealType.' });
+  }
+  if (!Number.isFinite(amount) || amount === 0) {
+    return res.status(400).json({ error: 'amount must be a non-zero integer.' });
+  }
+  // Caterers may only top-up their own venue and may only increase (never decrement).
+  if (req.staff) {
+    if (venueId !== req.staff.venueId) return res.status(403).json({ error: 'You can only top up quotas for your assigned venue.' });
+    if (amount < 0) return res.status(403).json({ error: 'Caterers can only add to a quota. Ask an administrator to reduce it.' });
+  }
+  const venue = await store.getLocation(venueId);
+  if (!venue) return res.status(404).json({ error: 'Venue not found.' });
+  if (!allowedMeals(venue.type).includes(mealType)) {
+    return res.status(400).json({ error: `${mealType} is not a valid meal at ${venue.name}.` });
+  }
+  const row = await store.topupVenueQuota({ venueId, date, mealType, amount });
+  const actor = (req.staff && `${req.staff.username} (caterer)`) || req.body.admin || 'admin';
+  await logAudit('quota-topup', `${venue.name} · ${date} · ${mealType} ${amount >= 0 ? '+' : ''}${amount} → ${row.allocatedLimit}`, actor);
+  res.json(await decorateQuota(row));
+}));
+
+router.delete('/admin/venue-quotas/:id', requireAdmin, wrap(async (req, res) => {
+  const ok = await store.deleteVenueQuota(req.params.id);
+  if (!ok) return res.status(404).json({ error: 'Quota not found.' });
+  await logAudit('quota-removed', `Removed quota ${req.params.id}`, req.query.admin);
+  res.json({ ok: true });
+}));
+
+// ---- Matchday manager (admin-only) ------------------------------------------
+
+router.get('/admin/matchdays', requireAdmin, wrap(async (req, res) => {
+  const filter = {};
+  if (req.query.venueId) filter.venueId = String(req.query.venueId);
+  if (req.query.date && DATE_RE.test(String(req.query.date))) filter.date = String(req.query.date);
+  const rows = await store.listMatchdays(filter);
+  const venues = await store.listLocations();
+  const byId = Object.fromEntries(venues.map((v) => [v.id, v]));
+  res.json(rows.map((r) => ({ ...r, venueName: (byId[r.venueId] || {}).name || r.venueId })));
+}));
+
+router.post('/admin/matchdays', requireAdmin, wrap(async (req, res) => {
+  const venueId = String(req.body.venueId || '').trim();
+  const date = String(req.body.date || '').trim();
+  const note = String(req.body.note || '').slice(0, 140);
+  if (!venueId || !DATE_RE.test(date)) return res.status(400).json({ error: 'Provide venueId and date (YYYY-MM-DD).' });
+  const venue = await store.getLocation(venueId);
+  if (!venue) return res.status(404).json({ error: 'Venue not found.' });
+  if (venue.type !== 'Stadium') return res.status(400).json({ error: 'Matchdays apply to stadium venues only.' });
+  const row = await store.addMatchday({ venueId, date, note });
+  await logAudit('matchday-added', `${venue.name} · ${date}${note ? ` — ${note}` : ''}`, req.body.admin);
+  res.status(201).json({ ...row, venueName: venue.name });
+}));
+
+router.delete('/admin/matchdays/:id', requireAdmin, wrap(async (req, res) => {
+  const ok = await store.deleteMatchday(req.params.id);
+  if (!ok) return res.status(404).json({ error: 'Matchday not found.' });
+  await logAudit('matchday-removed', `Removed matchday ${req.params.id}`, req.query.admin);
+  res.json({ ok: true });
 }));
 
 router.delete('/admin/staff/:id', requireAdmin, wrap(async (req, res) => {

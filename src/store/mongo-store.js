@@ -108,7 +108,23 @@ async function init() {
     expiresAt: String,
   }, opts));
 
-  models = { Meta, Location, User, Voucher, News, Press, Transport, Category, Team, Room, Settings, Tab, Audit, PushSubscription, VoucherLog, StaffAccount, StaffSession };
+  const venueQuotaSchema = new Schema({
+    id: { type: String, unique: true },
+    venueId: String, date: String, mealType: String,
+    allocatedLimit: { type: Number, default: 0 },
+    createdAt: String, updatedAt: String,
+  }, opts);
+  venueQuotaSchema.index({ venueId: 1, date: 1, mealType: 1 }, { unique: true });
+  const VenueQuota = model('VenueQuota', venueQuotaSchema);
+
+  const matchdaySchema = new Schema({
+    id: { type: String, unique: true },
+    venueId: String, date: String, note: String, createdAt: String,
+  }, opts);
+  matchdaySchema.index({ venueId: 1, date: 1 }, { unique: true });
+  const Matchday = model('Matchday', matchdaySchema);
+
+  models = { Meta, Location, User, Voucher, News, Press, Transport, Category, Team, Room, Settings, Tab, Audit, PushSubscription, VoucherLog, StaffAccount, StaffSession, VenueQuota, Matchday };
 
   // Ensure indexes (incl. the unique voucher constraint) are built.
   await Promise.all(Object.values(models).map((m) => m.init()));
@@ -512,6 +528,76 @@ async function pruneStaffSessions(nowIso) {
   await models.StaffSession.deleteMany({ expiresAt: { $lte: nowIso || new Date().toISOString() } });
 }
 
+// ---- venue daily quotas + matchdays -----------------------------------------
+
+async function listVenueQuotas(filter) {
+  const q = {};
+  if (filter && filter.date) q.date = filter.date;
+  if (filter && filter.venueId) q.venueId = filter.venueId;
+  return (await models.VenueQuota.find(q).sort({ date: 1, venueId: 1, mealType: 1 }).lean()).map(strip);
+}
+async function getVenueQuota({ venueId, date, mealType }) {
+  return strip(await models.VenueQuota.findOne({ venueId, date, mealType }).lean());
+}
+async function upsertVenueQuota({ venueId, date, mealType, allocatedLimit }) {
+  const now = new Date().toISOString();
+  const doc = await models.VenueQuota.findOneAndUpdate(
+    { venueId, date, mealType },
+    {
+      $set: { allocatedLimit: Math.max(0, allocatedLimit), updatedAt: now },
+      $setOnInsert: { id: 'VQ-' + Math.random().toString(36).slice(2, 8).toUpperCase(), createdAt: now },
+    },
+    { upsert: true, new: true }
+  ).lean();
+  return strip(doc);
+}
+async function topupVenueQuota({ venueId, date, mealType, amount }) {
+  const now = new Date().toISOString();
+  const doc = await models.VenueQuota.findOneAndUpdate(
+    { venueId, date, mealType },
+    {
+      $inc: { allocatedLimit: amount },
+      $set: { updatedAt: now },
+      $setOnInsert: { id: 'VQ-' + Math.random().toString(36).slice(2, 8).toUpperCase(), createdAt: now },
+    },
+    { upsert: true, new: true }
+  ).lean();
+  if (doc && doc.allocatedLimit < 0) {
+    await models.VenueQuota.updateOne({ _id: doc._id }, { $set: { allocatedLimit: 0 } });
+    doc.allocatedLimit = 0;
+  }
+  return strip(doc);
+}
+async function deleteVenueQuota(id) {
+  const r = await models.VenueQuota.deleteOne({ id });
+  return r.deletedCount > 0;
+}
+async function countVouchersFor({ venueId, date, mealType }) {
+  return models.Voucher.countDocuments({ locationId: venueId, date, mealType });
+}
+async function listMatchdays(filter) {
+  const q = {};
+  if (filter && filter.venueId) q.venueId = filter.venueId;
+  if (filter && filter.date) q.date = filter.date;
+  return (await models.Matchday.find(q).sort({ date: 1, venueId: 1 }).lean()).map(strip);
+}
+async function hasMatchday({ venueId, date }) {
+  const n = await models.Matchday.countDocuments({ venueId, date });
+  return n > 0;
+}
+async function addMatchday({ venueId, date, note }) {
+  const doc = await models.Matchday.findOneAndUpdate(
+    { venueId, date },
+    { $setOnInsert: { id: 'MD-' + Math.random().toString(36).slice(2, 8).toUpperCase(), venueId, date, note: String(note || ''), createdAt: new Date().toISOString() } },
+    { upsert: true, new: true }
+  ).lean();
+  return strip(doc);
+}
+async function deleteMatchday(id) {
+  const r = await models.Matchday.deleteOne({ id });
+  return r.deletedCount > 0;
+}
+
 module.exports = {
   backend,
   init,
@@ -582,4 +668,14 @@ module.exports = {
   getStaffSession,
   deleteStaffSession,
   pruneStaffSessions,
+  listVenueQuotas,
+  getVenueQuota,
+  upsertVenueQuota,
+  topupVenueQuota,
+  deleteVenueQuota,
+  countVouchersFor,
+  listMatchdays,
+  hasMatchday,
+  addMatchday,
+  deleteMatchday,
 };

@@ -130,3 +130,31 @@ CREATE TABLE IF NOT EXISTS staff_sessions (
   expires_at  TIMESTAMPTZ NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_staff_sessions_staff ON staff_sessions (staff_id);
+
+-- Per-venue daily catering quotas. Absent row = unlimited; a present row hard-
+-- caps the number of vouchers that can be generated for that venue/date/meal.
+-- `generated_count` is derived on read from the vouchers table so it can never
+-- drift out of sync with the source of truth.
+CREATE TABLE IF NOT EXISTS venue_daily_quotas (
+  id               TEXT PRIMARY KEY,
+  venue_id         TEXT NOT NULL,
+  date             TEXT NOT NULL,          -- 'YYYY-MM-DD' in the event timezone
+  meal_type        TEXT NOT NULL,          -- 'Lunch' | 'Dinner' | 'Meal'
+  allocated_limit  INTEGER NOT NULL DEFAULT 0,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT uq_venue_quota UNIQUE (venue_id, date, meal_type)
+);
+CREATE INDEX IF NOT EXISTS idx_venue_quotas_date ON venue_daily_quotas (date);
+
+-- Stadium operational calendar. Stadium-type venues are catering-restricted to
+-- dates present in this table; MMC and Training-site venues ignore it.
+CREATE TABLE IF NOT EXISTS venue_matchdays (
+  id         TEXT PRIMARY KEY,
+  venue_id   TEXT NOT NULL,
+  date       TEXT NOT NULL,
+  note       TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT uq_matchday UNIQUE (venue_id, date)
+);
+CREATE INDEX IF NOT EXISTS idx_matchdays_date ON venue_matchdays (date);

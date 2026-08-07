@@ -547,3 +547,45 @@
 }
 .switch { display: inline-flex; align-items: center; gap: 8px; font-size: .88rem; }
 .switch input { width: 16px; height: 16px; }
+
+/* =============================================================================
+   Quotas manager
+   ========================================================================== */
+
+.table td.ra-col { text-align: right; }
+.topup-row {
+  display: inline-flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end;
+}
+.topup-row .btn {
+  /* Larger tap target on mobile / PWA — meets 44px baseline. */
+  min-height: 40px; padding: 8px 12px;
+  transition: transform .08s ease, box-shadow .15s;
+}
+.topup-row .btn:active { transform: scale(.97); }
+
+.q-usage { min-width: 180px; }
+.q-usage-nums { font-size: .86rem; margin-bottom: 6px; color: var(--muted); }
+.q-usage-nums strong { color: var(--ink); font-weight: 700; }
+.q-bar {
+  height: 6px; border-radius: 999px; background: var(--surface-2);
+  overflow: hidden; border: 1px solid var(--line-2);
+}
+.q-bar-fill { height: 100%; border-radius: inherit; transition: width .3s ease; }
+.q-bar-ok   { background: linear-gradient(90deg, #22a076 0%, #6ecf9d 100%); }
+.q-bar-warn { background: linear-gradient(90deg, #c47e00 0%, #f6c05a 100%); }
+.q-bar-exhausted { background: linear-gradient(90deg, #a11f1f 0%, #e05c5c 100%); }
+
+.chip-warn { color: #b25e00; background: #fbe9cf; border-color: #efd0a3; }
+
+/* Client-side quota-exhausted banner uses the AFC gold treatment on the meal
+   voucher card so it matches the venue banner in the redeemer. */
+.alert.alert-quota {
+  background:
+    radial-gradient(circle at 100% 0%, rgba(255, 220, 130, .3), transparent 55%),
+    linear-gradient(135deg, #b8860b 0%, #d4a017 50%, #f7d367 100%);
+  color: #fff;
+  border: 1px solid rgba(255, 233, 170, .6);
+  box-shadow: 0 6px 18px -10px rgba(120, 80, 0, .5), inset 0 1px 0 rgba(255, 255, 255, .3);
+}
+.alert.alert-quota svg { color: #fff; }
+

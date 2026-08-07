@@ -522,6 +522,123 @@ async function pruneStaffSessions(nowIso) {
   if (data.staffSessions.length !== before) persist();
 }
 
+// ---- venue daily quotas + matchdays -----------------------------------------
+// A quota row caps generation of one meal type at one venue on one date.
+// Absent row = unlimited. `generated_count` is derived from the vouchers table
+// so it always reflects the ground truth.
+
+async function listVenueQuotas(filter) {
+  const rows = (data.venueDailyQuotas || []).slice();
+  if (filter && filter.date) return rows.filter((r) => r.date === filter.date);
+  if (filter && filter.venueId) return rows.filter((r) => r.venueId === filter.venueId);
+  return rows;
+}
+
+async function getVenueQuota({ venueId, date, mealType }) {
+  return (data.venueDailyQuotas || []).find(
+    (r) => r.venueId === venueId && r.date === date && r.mealType === mealType
+  ) || null;
+}
+
+async function upsertVenueQuota({ venueId, date, mealType, allocatedLimit }) {
+  if (!data.venueDailyQuotas) data.venueDailyQuotas = [];
+  const existing = data.venueDailyQuotas.find(
+    (r) => r.venueId === venueId && r.date === date && r.mealType === mealType
+  );
+  const now = new Date().toISOString();
+  if (existing) {
+    existing.allocatedLimit = allocatedLimit;
+    existing.updatedAt = now;
+    persist();
+    return existing;
+  }
+  const row = {
+    id: 'VQ-' + Math.random().toString(36).slice(2, 8).toUpperCase(),
+    venueId, date, mealType,
+    allocatedLimit,
+    createdAt: now,
+    updatedAt: now,
+  };
+  data.venueDailyQuotas.push(row);
+  persist();
+  return row;
+}
+
+async function topupVenueQuota({ venueId, date, mealType, amount }) {
+  if (!data.venueDailyQuotas) data.venueDailyQuotas = [];
+  const existing = data.venueDailyQuotas.find(
+    (r) => r.venueId === venueId && r.date === date && r.mealType === mealType
+  );
+  const now = new Date().toISOString();
+  if (existing) {
+    existing.allocatedLimit = Math.max(0, (existing.allocatedLimit || 0) + amount);
+    existing.updatedAt = now;
+    persist();
+    return existing;
+  }
+  const row = {
+    id: 'VQ-' + Math.random().toString(36).slice(2, 8).toUpperCase(),
+    venueId, date, mealType,
+    allocatedLimit: Math.max(0, amount),
+    createdAt: now,
+    updatedAt: now,
+  };
+  data.venueDailyQuotas.push(row);
+  persist();
+  return row;
+}
+
+async function deleteVenueQuota(id) {
+  const before = (data.venueDailyQuotas || []).length;
+  data.venueDailyQuotas = (data.venueDailyQuotas || []).filter((r) => r.id !== id);
+  if (data.venueDailyQuotas.length === before) return false;
+  persist();
+  return true;
+}
+
+async function countVouchersFor({ venueId, date, mealType }) {
+  const list = data.vouchers || [];
+  let n = 0;
+  for (const v of list) {
+    if (v.locationId === venueId && v.date === date && v.mealType === mealType) n++;
+  }
+  return n;
+}
+
+async function listMatchdays(filter) {
+  let rows = (data.venueMatchdays || []).slice();
+  if (filter && filter.venueId) rows = rows.filter((r) => r.venueId === filter.venueId);
+  if (filter && filter.date) rows = rows.filter((r) => r.date === filter.date);
+  return rows;
+}
+
+async function hasMatchday({ venueId, date }) {
+  return (data.venueMatchdays || []).some((r) => r.venueId === venueId && r.date === date);
+}
+
+async function addMatchday({ venueId, date, note }) {
+  if (!data.venueMatchdays) data.venueMatchdays = [];
+  const existing = data.venueMatchdays.find((r) => r.venueId === venueId && r.date === date);
+  if (existing) return existing;
+  const row = {
+    id: 'MD-' + Math.random().toString(36).slice(2, 8).toUpperCase(),
+    venueId, date,
+    note: String(note || ''),
+    createdAt: new Date().toISOString(),
+  };
+  data.venueMatchdays.push(row);
+  persist();
+  return row;
+}
+
+async function deleteMatchday(id) {
+  const before = (data.venueMatchdays || []).length;
+  data.venueMatchdays = (data.venueMatchdays || []).filter((r) => r.id !== id);
+  if (data.venueMatchdays.length === before) return false;
+  persist();
+  return true;
+}
+
 // ---- push subscriptions (Web Push) -------------------------------------------
 
 async function listPushSubscriptions() {
@@ -616,4 +733,14 @@ module.exports = {
   getStaffSession,
   deleteStaffSession,
   pruneStaffSessions,
+  listVenueQuotas,
+  getVenueQuota,
+  upsertVenueQuota,
+  topupVenueQuota,
+  deleteVenueQuota,
+  countVouchersFor,
+  listMatchdays,
+  hasMatchday,
+  addMatchday,
+  deleteMatchday,
 };

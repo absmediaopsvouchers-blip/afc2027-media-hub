@@ -13,6 +13,8 @@
 const ADMIN_TABS = [
   { id: 'overview', label: 'Overview' },
   { id: 'redeem', label: 'Redeemer' },
+  { id: 'quotas', label: 'Quotas' },
+  { id: 'matchdays', label: 'Matchdays' },
   { id: 'venues', label: 'Venues' },
   { id: 'staff', label: 'Staff' },
   { id: 'news', label: 'News' },
@@ -263,7 +265,12 @@ function keyLoginFieldsHtml() {
 const EDITOR_TAB_IDS = ['news', 'press', 'transport'];
 
 function visibleTabs() {
-  if (Admin.isStaff()) return ADMIN_TABS.filter((t) => t.id === 'redeem');
+  if (Admin.isStaff()) {
+    const staff = Admin.staff() || {};
+    // Caterers additionally see their venue's Quotas tab (they can top up).
+    const ids = staff.role === 'caterer' ? ['redeem', 'quotas'] : ['redeem'];
+    return ADMIN_TABS.filter((t) => ids.includes(t.id));
+  }
   if (Admin.isVolunteer()) return ADMIN_TABS.filter((t) => t.id === 'redeem');
   if (Admin.isEditor()) return ADMIN_TABS.filter((t) => EDITOR_TAB_IDS.includes(t.id));
   return ADMIN_TABS;
@@ -306,6 +313,8 @@ function renderPanel() {
   if (adminState.tab === 'redeem') return renderRedeemer();
   if (adminState.tab === 'venues') return renderVenuesMgr();
   if (adminState.tab === 'staff') return renderStaffMgr();
+  if (adminState.tab === 'quotas') return renderQuotasMgr();
+  if (adminState.tab === 'matchdays') return renderMatchdaysMgr();
   if (adminState.tab === 'news') return renderNewsMgr();
   if (adminState.tab === 'categories') return renderCategoriesMgr();
   if (adminState.tab === 'teams') return renderNameMasterMgr('teams');
@@ -904,6 +913,234 @@ async function deleteVenue(id) {
   if (!confirm('Delete this venue? It will no longer appear in the client app. Existing vouchers are kept for reporting.')) return;
   try { await API.del('/locations/' + id, true); toast('Venue deleted.', 'success'); await loadVenues(); }
   catch (e) { handleAdminErr(e); }
+}
+
+/* =============================================================================
+   QUOTAS — per-venue daily catering quota manager + quick top-ups
+   Available to full admins (all venues) and caterer staff (own venue only).
+   ========================================================================== */
+
+const MEAL_LABEL = { Lunch: 'Lunch', Dinner: 'Dinner', Meal: 'Media Café Meal' };
+const TOPUP_PRESETS = [20, 50, 100];
+
+async function renderQuotasMgr() {
+  const panel = document.getElementById('panel');
+  const staff = Admin.isStaff() ? (Admin.staff() || {}) : null;
+  const scopeLabel = staff
+    ? `Scope: <strong>${esc(staff.venueName || '—')}</strong> (caterer)`
+    : `Scope: <strong>all venues</strong>`;
+  panel.innerHTML = `
+    <div class="admin-head">
+      <h2>Catering quotas</h2>
+      <div class="head-actions">
+        <label style="display:inline-flex;align-items:center;gap:8px;font-size:.85rem;font-weight:600;color:var(--muted)">
+          Date <input class="input" id="qm-date" type="date" style="width:auto">
+        </label>
+        <button class="btn btn-ghost btn-sm" id="qm-refresh">${ICONS.refresh}<span>Refresh</span></button>
+      </div>
+    </div>
+    <p class="hint" style="margin:0 0 12px">${scopeLabel} — top-ups apply instantly. No redeploy required.</p>
+    <div id="qm-body">${loadingHtml()}</div>`;
+
+  const today = new Date().toISOString().slice(0, 10);
+  const dateEl = document.getElementById('qm-date');
+  dateEl.value = today;
+  dateEl.addEventListener('change', refreshQuotas);
+  document.getElementById('qm-refresh').addEventListener('click', refreshQuotas);
+  await refreshQuotas();
+}
+
+async function refreshQuotas() {
+  const dateEl = document.getElementById('qm-date');
+  const date = (dateEl && dateEl.value) || new Date().toISOString().slice(0, 10);
+  let data;
+  try { data = await API.get('/admin/venue-quotas?date=' + encodeURIComponent(date), true); }
+  catch (e) { handleAdminErr(e); return; }
+
+  const rowByKey = new Map();
+  (data.quotas || []).forEach((q) => rowByKey.set(`${q.venueId}::${q.mealType}`, q));
+
+  // Build one row per (venue × mealType) so the operator sees a slot even when
+  // no quota row exists yet — "Not set" with a "Set limit" action.
+  const rows = [];
+  for (const v of (data.venues || [])) {
+    for (const meal of (v.allowedMeals || [])) {
+      const q = rowByKey.get(`${v.id}::${meal}`);
+      rows.push({ venue: v, mealType: meal, quota: q || null });
+    }
+  }
+
+  const isAdmin = data.scope === 'admin';
+  const html = rows.length ? `
+    <div class="card table-card">
+      <table class="table table-quotas">
+        <thead>
+          <tr><th>Venue</th><th>Meal</th><th>Status</th><th>Usage</th><th class="ra-col">Quick actions</th></tr>
+        </thead>
+        <tbody>
+          ${rows.map((r) => quotaRowHtml(r, date, isAdmin)).join('')}
+        </tbody>
+      </table>
+    </div>` : `<div class="card card-pad empty">No venues in scope.</div>`;
+
+  document.getElementById('qm-body').innerHTML = html;
+
+  document.querySelectorAll('[data-qm-topup]').forEach((b) => b.addEventListener('click', () => {
+    const { venueId, mealType, amount } = b.dataset;
+    doTopup({ venueId, date, mealType, amount: Number(amount) });
+  }));
+  document.querySelectorAll('[data-qm-custom]').forEach((b) => b.addEventListener('click', () => {
+    const { venueId, mealType } = b.dataset;
+    const raw = prompt('Add how many vouchers? (use a negative number to reduce, admin only)');
+    if (raw === null) return;
+    const amt = Math.round(Number(raw));
+    if (!Number.isFinite(amt) || amt === 0) { toast('Enter a non-zero whole number.', 'error'); return; }
+    doTopup({ venueId, date, mealType, amount: amt });
+  }));
+  document.querySelectorAll('[data-qm-set]').forEach((b) => b.addEventListener('click', () => {
+    const { venueId, mealType, current } = b.dataset;
+    const raw = prompt('Set the total allocated quota to how many vouchers?', current || '');
+    if (raw === null) return;
+    const n = Math.round(Number(raw));
+    if (!Number.isFinite(n) || n < 0) { toast('Enter a non-negative whole number.', 'error'); return; }
+    doSetQuota({ venueId, date, mealType, allocatedLimit: n });
+  }));
+}
+
+function quotaRowHtml(r, date, isAdmin) {
+  const { venue, mealType, quota } = r;
+  const closed = venue.type === 'Stadium' && !venue.operatingToday && date === new Date().toISOString().slice(0, 10);
+  const closedBadge = closed ? '<span class="chip chip-off" style="margin-left:6px">Closed today</span>' : '';
+  const label = MEAL_LABEL[mealType] || mealType;
+  let statusHtml = '';
+  let usageHtml = '';
+  if (!quota) {
+    statusHtml = '<span class="chip">Not set</span>';
+    usageHtml = '<span class="muted">Unlimited</span>';
+  } else {
+    const pct = quota.allocatedLimit > 0 ? Math.min(100, Math.round((quota.generatedCount / quota.allocatedLimit) * 100)) : 100;
+    const cls = quota.exhausted ? 'q-bar-exhausted' : (pct >= 80 ? 'q-bar-warn' : 'q-bar-ok');
+    statusHtml = quota.exhausted
+      ? '<span class="chip chip-off">Exhausted</span>'
+      : (pct >= 80 ? `<span class="chip chip-warn">${100 - pct}% left</span>` : `<span class="chip chip-on">${quota.remaining} left</span>`);
+    usageHtml = `
+      <div class="q-usage">
+        <div class="q-usage-nums"><strong>${quota.generatedCount}</strong> / ${quota.allocatedLimit} claimed</div>
+        <div class="q-bar"><div class="q-bar-fill ${cls}" style="width:${pct}%"></div></div>
+      </div>`;
+  }
+
+  const topupBtns = TOPUP_PRESETS.map((n) =>
+    `<button class="btn btn-ghost btn-sm" data-qm-topup data-venue-id="${esc(venue.id)}" data-meal-type="${esc(mealType)}" data-amount="${n}">+${n}</button>`
+  ).join('');
+  const setBtn = isAdmin
+    ? `<button class="btn btn-ghost btn-sm" data-qm-set data-venue-id="${esc(venue.id)}" data-meal-type="${esc(mealType)}" data-current="${quota ? quota.allocatedLimit : ''}">Set limit</button>`
+    : '';
+  const customBtn = `<button class="btn btn-ghost btn-sm" data-qm-custom data-venue-id="${esc(venue.id)}" data-meal-type="${esc(mealType)}">Custom</button>`;
+
+  return `<tr>
+    <td><strong>${esc(venue.name)}</strong>${closedBadge}</td>
+    <td>${esc(label)}</td>
+    <td>${statusHtml}</td>
+    <td>${usageHtml}</td>
+    <td class="ra-col"><div class="topup-row">${topupBtns}${customBtn}${setBtn}</div></td>
+  </tr>`;
+}
+
+async function doTopup(payload) {
+  try {
+    const r = await API.post('/admin/venue-quotas/topup', payload, true);
+    toast(`Quota now ${r.allocatedLimit} · ${r.remaining} remaining`, 'success');
+    refreshQuotas();
+  } catch (e) { toast(e.message || 'Top-up failed.', 'error'); }
+}
+
+async function doSetQuota(payload) {
+  try {
+    const r = await API.put('/admin/venue-quotas', payload, true);
+    toast(`Quota set to ${r.allocatedLimit}`, 'success');
+    refreshQuotas();
+  } catch (e) { toast(e.message || 'Save failed.', 'error'); }
+}
+
+/* =============================================================================
+   MATCHDAYS — stadium operational calendar (admin-only)
+   ========================================================================== */
+
+async function renderMatchdaysMgr() {
+  const panel = document.getElementById('panel');
+  panel.innerHTML = `
+    <div class="admin-head">
+      <h2>Stadium matchdays</h2>
+    </div>
+    <p class="hint" style="margin:0 0 12px">Stadium venues are catering-restricted to dates listed here. Add or remove matchdays to open or close a venue for the day.</p>
+    <div class="card card-pad">
+      <div class="grid-2" style="align-items:end">
+        <div class="field"><label>Stadium</label><select class="input" id="md-venue"></select></div>
+        <div class="field"><label>Date</label><input class="input" id="md-date" type="date"></div>
+        <div class="field" style="grid-column:1/-1"><label>Note (optional)</label><input class="input" id="md-note" placeholder="e.g. Group C — SA vs UZB (18:00)"></div>
+      </div>
+      <div class="row-actions" style="margin-top:12px">
+        <button class="btn btn-primary" id="md-add">${ICONS.plus}<span>Add matchday</span></button>
+      </div>
+    </div>
+    <div id="md-list" style="margin-top:14px">${loadingHtml()}</div>`;
+
+  document.getElementById('md-date').value = new Date().toISOString().slice(0, 10);
+  document.getElementById('md-add').addEventListener('click', addMatchday);
+  await refreshMatchdays();
+}
+
+async function refreshMatchdays() {
+  let venues, matchdays;
+  try {
+    [venues, matchdays] = await Promise.all([
+      API.get('/locations'),
+      API.get('/admin/matchdays', true),
+    ]);
+  } catch (e) { handleAdminErr(e); return; }
+
+  const stadiums = (venues || []).filter((v) => v.type === 'Stadium');
+  const sel = document.getElementById('md-venue');
+  if (sel) sel.innerHTML = stadiums.length
+    ? stadiums.map((v) => `<option value="${esc(v.id)}">${esc(v.name)}</option>`).join('')
+    : '<option value="" disabled selected>No stadium venues configured.</option>';
+
+  const list = document.getElementById('md-list');
+  if (!list) return;
+  if (!(matchdays || []).length) {
+    list.innerHTML = '<div class="card card-pad empty">No matchdays scheduled yet.</div>';
+    return;
+  }
+  const sorted = matchdays.slice().sort((a, b) => (a.date + a.venueId).localeCompare(b.date + b.venueId));
+  list.innerHTML = `<div class="card table-card"><table class="table">
+    <thead><tr><th>Date</th><th>Stadium</th><th>Note</th><th></th></tr></thead>
+    <tbody>${sorted.map((m) => `
+      <tr>
+        <td class="mono">${esc(m.date)}</td>
+        <td>${esc(m.venueName || m.venueId)}</td>
+        <td>${esc(m.note || '—')}</td>
+        <td class="row-actions"><button class="btn btn-ghost btn-sm" data-md-del="${esc(m.id)}">${ICONS.trash}<span>Remove</span></button></td>
+      </tr>`).join('')}</tbody></table></div>`;
+
+  list.querySelectorAll('[data-md-del]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('Remove this matchday? Media Café voucher generation at that stadium will be blocked on that date.')) return;
+    try { await API.del('/admin/matchdays/' + encodeURIComponent(b.dataset.mdDel), true); toast('Matchday removed.', 'success'); refreshMatchdays(); }
+    catch (e) { toast(e.message || 'Delete failed.', 'error'); }
+  }));
+}
+
+async function addMatchday() {
+  const venueId = val('md-venue');
+  const date = val('md-date');
+  const note = val('md-note');
+  if (!venueId || !date) { toast('Choose a stadium and date.', 'error'); return; }
+  try {
+    await API.post('/admin/matchdays', { venueId, date, note }, true);
+    toast('Matchday added.', 'success');
+    document.getElementById('md-note').value = '';
+    refreshMatchdays();
+  } catch (e) { toast(e.message || 'Add failed.', 'error'); }
 }
 
 /* =============================================================================
