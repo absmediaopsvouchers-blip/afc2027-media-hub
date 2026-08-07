@@ -180,6 +180,25 @@ async function migrate() {
       "timestamp"          TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     CREATE INDEX IF NOT EXISTS idx_voucher_logs_acr ON voucher_logs (accreditation_number);
+    CREATE TABLE IF NOT EXISTS staff_accounts (
+      id             TEXT PRIMARY KEY,
+      username       TEXT NOT NULL UNIQUE,
+      password_hash  TEXT NOT NULL,
+      password_salt  TEXT NOT NULL,
+      role           TEXT NOT NULL DEFAULT 'volunteer',
+      venue_id       TEXT NOT NULL,
+      venue_name     TEXT NOT NULL,
+      active         BOOLEAN NOT NULL DEFAULT true,
+      created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE TABLE IF NOT EXISTS staff_sessions (
+      token       TEXT PRIMARY KEY,
+      staff_id    TEXT NOT NULL,
+      created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+      expires_at  TIMESTAMPTZ NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_staff_sessions_staff ON staff_sessions (staff_id);
   `);
 }
 
@@ -791,6 +810,94 @@ async function findAcrMealVouchers({ accreditationNumber, locationId, mealType, 
   return rows.map(toVoucher);
 }
 
+// ---- staff accounts (venue-scoped volunteers / caterers) --------------------
+
+function toStaff(r) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    username: r.username,
+    passwordHash: r.password_hash,
+    passwordSalt: r.password_salt,
+    role: r.role,
+    venueId: r.venue_id,
+    venueName: r.venue_name,
+    active: r.active,
+    createdAt: iso(r.created_at),
+    updatedAt: iso(r.updated_at),
+  };
+}
+
+async function listStaffAccounts() {
+  const { rows } = await q('SELECT * FROM staff_accounts ORDER BY username');
+  return rows.map(toStaff);
+}
+
+async function getStaffAccount(id) {
+  const { rows } = await q('SELECT * FROM staff_accounts WHERE id = $1', [id]);
+  return toStaff(rows[0]);
+}
+
+async function getStaffAccountByUsername(username) {
+  const u = String(username || '').trim().toLowerCase();
+  const { rows } = await q('SELECT * FROM staff_accounts WHERE lower(username) = $1', [u]);
+  return toStaff(rows[0]);
+}
+
+async function createStaffAccount(a) {
+  await q(
+    `INSERT INTO staff_accounts (id, username, password_hash, password_salt, role, venue_id, venue_name, active, created_at, updated_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+    [a.id, a.username, a.passwordHash, a.passwordSalt, a.role, a.venueId, a.venueName, a.active !== false, a.createdAt, a.updatedAt || a.createdAt]
+  );
+  return a;
+}
+
+async function updateStaffAccount(id, fields) {
+  const colMap = {
+    username: 'username', passwordHash: 'password_hash', passwordSalt: 'password_salt',
+    role: 'role', venueId: 'venue_id', venueName: 'venue_name', active: 'active',
+    updatedAt: 'updated_at',
+  };
+  const sets = []; const vals = [];
+  for (const [f, col] of Object.entries(colMap)) {
+    if (fields[f] !== undefined) { vals.push(fields[f]); sets.push(`${col} = $${vals.length}`); }
+  }
+  if (!sets.length) return getStaffAccount(id);
+  vals.push(id);
+  const { rows } = await q(`UPDATE staff_accounts SET ${sets.join(', ')} WHERE id = $${vals.length} RETURNING *`, vals);
+  return toStaff(rows[0]);
+}
+
+async function deleteStaffAccount(id) {
+  await q('DELETE FROM staff_sessions WHERE staff_id = $1', [id]);
+  const { rowCount } = await q('DELETE FROM staff_accounts WHERE id = $1', [id]);
+  return rowCount > 0;
+}
+
+async function createStaffSession(s) {
+  await q(
+    'INSERT INTO staff_sessions (token, staff_id, created_at, expires_at) VALUES ($1,$2,$3,$4)',
+    [s.token, s.staffId, s.createdAt, s.expiresAt]
+  );
+  return s;
+}
+
+async function getStaffSession(token) {
+  const { rows } = await q('SELECT * FROM staff_sessions WHERE token = $1', [token]);
+  const r = rows[0];
+  return r ? { token: r.token, staffId: r.staff_id, createdAt: iso(r.created_at), expiresAt: iso(r.expires_at) } : null;
+}
+
+async function deleteStaffSession(token) {
+  const { rowCount } = await q('DELETE FROM staff_sessions WHERE token = $1', [token]);
+  return rowCount > 0;
+}
+
+async function pruneStaffSessions(nowIso) {
+  await q('DELETE FROM staff_sessions WHERE expires_at <= $1', [nowIso || new Date().toISOString()]);
+}
+
 module.exports = {
   backend,
   init,
@@ -851,4 +958,14 @@ module.exports = {
   listVoucherLogsByAccreditation,
   findActiveVouchersByAccreditation,
   findAcrMealVouchers,
+  listStaffAccounts,
+  getStaffAccount,
+  getStaffAccountByUsername,
+  createStaffAccount,
+  updateStaffAccount,
+  deleteStaffAccount,
+  createStaffSession,
+  getStaffSession,
+  deleteStaffSession,
+  pruneStaffSessions,
 };

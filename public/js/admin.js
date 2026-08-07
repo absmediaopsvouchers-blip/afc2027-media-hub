@@ -14,6 +14,7 @@ const ADMIN_TABS = [
   { id: 'overview', label: 'Overview' },
   { id: 'redeem', label: 'Redeemer' },
   { id: 'venues', label: 'Venues' },
+  { id: 'staff', label: 'Staff' },
   { id: 'news', label: 'News' },
   { id: 'categories', label: 'Categories' },
   { id: 'teams', label: 'Teams' },
@@ -23,6 +24,10 @@ const ADMIN_TABS = [
   { id: 'apptabs', label: 'App Tabs' },
   { id: 'design', label: 'Design' },
   { id: 'reset', label: 'Reset' },
+];
+const STAFF_ROLES = [
+  { v: 'volunteer', label: 'Volunteer' },
+  { v: 'caterer', label: 'Caterer' },
 ];
 const NEWS_CATS = ['Announcement', 'Alert', 'Operations', 'Transport', 'Catering'];
 const PC_STATUS = ['Scheduled', 'Live', 'Delayed', 'Concluded'];
@@ -49,9 +54,11 @@ const adminState = {
   teams: [],
   rooms: [],
   appTabs: [],
+  staff: [],           // admin: cached list of staff accounts
   theme: null,
   pollTimer: null,
-  scanner: null, // { stream, video, timer }
+  scanner: null,       // { stream, video, timer }
+  lastRedeemError: null, // last redeem-result kind ('wrong-venue' etc.) for accessibility
 };
 
 const view = () => document.getElementById('view');
@@ -124,7 +131,12 @@ function init() {
 
   const logout = document.getElementById('logout-btn');
   logout.innerHTML = ICONS.logout + '<span>Lock</span>';
-  logout.addEventListener('click', () => { Admin.clear(); teardownTransients(); showLogin(); });
+  logout.addEventListener('click', async () => {
+    if (Admin.isStaff()) { try { await API.post('/admin/logout', {}, true); } catch (e) { /* non-fatal */ } }
+    Admin.clear();
+    teardownTransients();
+    showLogin();
+  });
 
   // Apply saved branding to the admin shell too (colours, font, logo, bg).
   loadTheme().then(() => applyLogo(THEME.logo));
@@ -147,14 +159,21 @@ function renderRoleBadge() {
   if (existing) existing.remove();
   let label = '';
   let cls = '';
-  if (Admin.isEditor()) { label = 'Editor'; cls = 'role-badge role-badge-editor'; }
+  let extra = '';
+  if (Admin.isStaff()) {
+    const s = Admin.staff() || {};
+    const roleLabel = (STAFF_ROLES.find((r) => r.v === s.role) || {}).label || 'Staff';
+    label = `${roleLabel} · ${s.username || ''}`;
+    cls = 'role-badge role-badge-staff';
+    extra = s.venueName ? `<span class="role-badge-venue" title="Assigned venue">${ICONS.map} ${esc(s.venueName)}</span>` : '';
+  } else if (Admin.isEditor()) { label = 'Editor'; cls = 'role-badge role-badge-editor'; }
   else if (Admin.isVolunteer()) { label = 'Volunteer'; cls = 'role-badge role-badge-volunteer'; }
   if (!label) return;
   const chip = document.createElement('span');
   chip.id = 'role-badge';
   chip.className = cls;
-  chip.title = `Signed in as ${label} — limited access`;
-  chip.innerHTML = `${ICONS.shield}<span>${esc(label)}</span>`;
+  chip.title = `Signed in as ${label}${Admin.isStaff() ? ' — venue-scoped access' : ' — limited access'}`;
+  chip.innerHTML = `${ICONS.shield}<span>${esc(label)}</span>${extra}`;
   const logout = document.getElementById('logout-btn');
   bar.insertBefore(chip, logout);
 }
@@ -164,36 +183,78 @@ function showLogin(err) {
   const badge = document.getElementById('role-badge');
   if (badge) badge.remove();
   document.getElementById('logout-btn').style.display = 'none';
+  const mode = sessionStorage.getItem('mh.loginMode') === 'key' ? 'key' : 'staff';
+  const isStaff = mode === 'staff';
   view().innerHTML = `
     <div class="login-wrap">
       <div class="card login-card">
         <div class="login-icon">${ICONS.lock}</div>
-        <h1>Admin access</h1>
-        <p>Enter your admin or volunteer key. Admin keys unlock the full dashboard; volunteer keys unlock the voucher redeemer only.</p>
+        <h1>Sign in</h1>
+        <p>Volunteers and caterers: sign in with your assigned account. Admins and content editors: use your shared operator key.</p>
+        <div class="login-mode-toggle" role="tablist">
+          <button type="button" role="tab" data-lmode="staff" class="${isStaff ? 'active' : ''}" aria-selected="${isStaff}">${ICONS.users}<span>Staff account</span></button>
+          <button type="button" role="tab" data-lmode="key" class="${!isStaff ? 'active' : ''}" aria-selected="${!isStaff}">${ICONS.lock}<span>Operator key</span></button>
+        </div>
         ${err ? `<div class="alert alert-error" style="text-align:left">${ICONS.alert}<div>${esc(err)}</div></div>` : ''}
-        <div class="field"><input class="input" id="login-key" type="password" placeholder="Admin or volunteer key" autocomplete="current-password"></div>
-        <button class="btn btn-primary btn-block" id="login-btn">${ICONS.lock}<span>Unlock dashboard</span></button>
+        <div id="login-fields">
+          ${isStaff ? staffLoginFieldsHtml() : keyLoginFieldsHtml()}
+        </div>
+        <button class="btn btn-primary btn-block" id="login-btn">${ICONS.lock}<span>${isStaff ? 'Sign in' : 'Unlock dashboard'}</span></button>
       </div>
     </div>`;
 
+  document.querySelectorAll('[data-lmode]').forEach((b) => b.addEventListener('click', () => {
+    sessionStorage.setItem('mh.loginMode', b.dataset.lmode);
+    showLogin();
+  }));
+
   const submit = async () => {
-    const key = document.getElementById('login-key').value;
-    if (!key) return;
     try {
-      const r = await API.post('/admin/login', { key });
-      Admin.setKey(key);
-      Admin.setRole(r.role || 'admin');
-      if (Admin.isVolunteer()) adminState.tab = 'redeem';
-      else if (Admin.isEditor()) adminState.tab = 'news';
+      let payload;
+      if (isStaff) {
+        const username = (val('login-username') || '').trim();
+        const password = val('login-password') || '';
+        if (!username || !password) { showLogin('Enter a username and password.'); return; }
+        payload = { username, password };
+      } else {
+        const key = val('login-key') || '';
+        if (!key) return;
+        payload = { key };
+      }
+      const r = await API.post('/admin/login', payload);
+      Admin.clear();
+      Admin.setRole(r.role || (isStaff ? 'staff' : 'admin'));
+      if (r.role === 'staff') {
+        Admin.setStaffToken(r.token || '');
+        Admin.setStaff(r.staff || null);
+        adminState.tab = 'redeem';
+      } else {
+        Admin.setKey(payload.key);
+        if (Admin.isVolunteer()) adminState.tab = 'redeem';
+        else if (Admin.isEditor()) adminState.tab = 'news';
+      }
       showDashboard();
     } catch (e) {
-      showLogin('Incorrect key. Please try again.');
+      showLogin(e.message || 'Sign-in failed. Please try again.');
     }
   };
   document.getElementById('login-btn').addEventListener('click', submit);
-  const input = document.getElementById('login-key');
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
-  input.focus();
+  ['login-username', 'login-password', 'login-key'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+  });
+  const first = document.getElementById(isStaff ? 'login-username' : 'login-key');
+  if (first) first.focus();
+}
+
+function staffLoginFieldsHtml() {
+  return `
+    <div class="field"><input class="input" id="login-username" type="text" placeholder="Username" autocomplete="username" autocapitalize="off" spellcheck="false"></div>
+    <div class="field"><input class="input" id="login-password" type="password" placeholder="Password" autocomplete="current-password"></div>`;
+}
+
+function keyLoginFieldsHtml() {
+  return `<div class="field"><input class="input" id="login-key" type="password" placeholder="Admin, volunteer or editor key" autocomplete="current-password"></div>`;
 }
 
 // Content-editor role: News, Press Conferences and Transport CRUD only. No
@@ -202,6 +263,7 @@ function showLogin(err) {
 const EDITOR_TAB_IDS = ['news', 'press', 'transport'];
 
 function visibleTabs() {
+  if (Admin.isStaff()) return ADMIN_TABS.filter((t) => t.id === 'redeem');
   if (Admin.isVolunteer()) return ADMIN_TABS.filter((t) => t.id === 'redeem');
   if (Admin.isEditor()) return ADMIN_TABS.filter((t) => EDITOR_TAB_IDS.includes(t.id));
   return ADMIN_TABS;
@@ -209,7 +271,7 @@ function visibleTabs() {
 
 function showDashboard() {
   document.getElementById('logout-btn').style.display = '';
-  if (Admin.isVolunteer()) adminState.tab = 'redeem';
+  if (Admin.isVolunteer() || Admin.isStaff()) adminState.tab = 'redeem';
   else if (Admin.isEditor() && !EDITOR_TAB_IDS.includes(adminState.tab)) adminState.tab = 'news';
   renderRoleBadge();
   const tabs = visibleTabs();
@@ -243,6 +305,7 @@ function renderPanel() {
   if (adminState.tab === 'overview') return renderOverview();
   if (adminState.tab === 'redeem') return renderRedeemer();
   if (adminState.tab === 'venues') return renderVenuesMgr();
+  if (adminState.tab === 'staff') return renderStaffMgr();
   if (adminState.tab === 'news') return renderNewsMgr();
   if (adminState.tab === 'categories') return renderCategoriesMgr();
   if (adminState.tab === 'teams') return renderNameMasterMgr('teams');
@@ -256,8 +319,11 @@ function renderPanel() {
 
 function handleAdminErr(e) {
   if (e.status === 401) {
+    const wasStaff = Admin.isStaff();
     Admin.clear();
-    showLogin('Session expired — please re-enter the admin key.');
+    showLogin(wasStaff
+      ? 'Your session has expired — please sign in again.'
+      : 'Session expired — please re-enter your key.');
   } else {
     toast(e.message || 'Something went wrong.', 'error');
   }
@@ -517,8 +583,28 @@ function stopPolling() {
 
 function renderRedeemer() {
   const panel = document.getElementById('panel');
+  const staff = Admin.isStaff() ? (Admin.staff() || {}) : null;
+  const venueBanner = staff ? `
+    <div class="venue-banner" role="status" aria-live="polite">
+      <div class="venue-banner-icon">${ICONS.map}</div>
+      <div class="venue-banner-main">
+        <div class="venue-banner-eyebrow">Active venue · vouchers must match</div>
+        <div class="venue-banner-name">${esc(staff.venueName || 'No venue assigned')}</div>
+        <div class="venue-banner-sub">Signed in as <strong>${esc(staff.username || '')}</strong> · ${esc((STAFF_ROLES.find((r) => r.v === staff.role) || {}).label || 'Staff')}</div>
+      </div>
+    </div>` : (Admin.isAdmin() ? `
+    <div class="venue-banner venue-banner-admin" role="status">
+      <div class="venue-banner-icon">${ICONS.shield}</div>
+      <div class="venue-banner-main">
+        <div class="venue-banner-eyebrow">Administrator override</div>
+        <div class="venue-banner-name">All venues</div>
+        <div class="venue-banner-sub">Cross-venue checks are bypassed for admin sessions.</div>
+      </div>
+    </div>` : '');
+
   panel.innerHTML = `
     <div class="admin-head"><h2>Catering — voucher redeemer</h2></div>
+    ${venueBanner}
     <div class="redeem-grid">
       <div class="card card-pad redeem-input-card">
         <label class="redeem-label" for="rd-id">Voucher ID</label>
@@ -568,6 +654,7 @@ async function doRedeem(rawId) {
     const v = e.data && e.data.voucher;
     if (e.code === 'ALREADY_REDEEMED') showRedeemResult('already', v, e.data && e.data.redeemedAt);
     else if (e.code === 'EXPIRED') showRedeemResult('expired', v);
+    else if (e.code === 'WRONG_VENUE') showRedeemResult('wrong-venue', v, null, id, e.message, e.data && e.data.staffVenue);
     else showRedeemResult('invalid', null, null, id, e.message);
   }
   const input = document.getElementById('rd-id');
@@ -576,9 +663,10 @@ async function doRedeem(rawId) {
 
 function buzz(pattern) { try { if (navigator.vibrate) navigator.vibrate(pattern); } catch (e) { /* ignore */ } }
 
-function showRedeemResult(kind, v, redeemedAt, triedId, message) {
+function showRedeemResult(kind, v, redeemedAt, triedId, message, staffVenue) {
   const el = document.getElementById('rd-result');
   if (!el) return;
+  adminState.lastRedeemError = kind;
   const details = v ? `
     <div class="rr-details">
       <div class="rr-row"><span>Meal</span><strong>${esc(v.mealType === 'Meal' ? 'Media Café Meal' : v.mealType)}</strong></div>
@@ -607,6 +695,20 @@ function showRedeemResult(kind, v, redeemedAt, triedId, message) {
       <div class="rr-banner">${ICONS.alert}<div class="rr-headline">EXPIRED VOUCHER</div></div>
       ${details}
       <div class="rr-foot">This voucher was not used on its valid day.</div>
+      <button class="btn btn-ghost btn-block" id="rr-next">${ICONS.scan}<span>Next voucher</span></button>`;
+  } else if (kind === 'wrong-venue') {
+    const voucherVenue = (v && v.locationName) || 'another venue';
+    const userVenue = (staffVenue && staffVenue.name) || (Admin.staff() && Admin.staff().venueName) || 'your assigned venue';
+    el.className = 'card redeem-result-card state-danger state-wrong-venue';
+    el.innerHTML = `
+      <div class="rr-banner">${ICONS.ban}<div class="rr-headline">ACCESS DENIED — WRONG VENUE</div></div>
+      <div class="rr-venue-mismatch">
+        <div class="rr-vm-row rr-vm-voucher"><span>Voucher venue</span><strong>${esc(voucherVenue)}</strong></div>
+        <div class="rr-vm-vs">≠</div>
+        <div class="rr-vm-row rr-vm-user"><span>Your venue</span><strong>${esc(userVenue)}</strong></div>
+      </div>
+      ${details}
+      <div class="rr-foot">${esc(message || `Access Denied: This voucher is valid for ${voucherVenue}, but you are logged into ${userVenue}.`)}</div>
       <button class="btn btn-ghost btn-block" id="rr-next">${ICONS.scan}<span>Next voucher</span></button>`;
   } else {
     el.className = 'card redeem-result-card state-danger';
@@ -802,6 +904,143 @@ async function deleteVenue(id) {
   if (!confirm('Delete this venue? It will no longer appear in the client app. Existing vouchers are kept for reporting.')) return;
   try { await API.del('/locations/' + id, true); toast('Venue deleted.', 'success'); await loadVenues(); }
   catch (e) { handleAdminErr(e); }
+}
+
+/* =============================================================================
+   STAFF ACCOUNTS — venue-scoped volunteers & caterers (admin-only)
+   ========================================================================== */
+
+async function renderStaffMgr() {
+  const panel = document.getElementById('panel');
+  panel.innerHTML = `
+    <div class="admin-head">
+      <h2>Staff accounts</h2>
+      <div class="head-actions">
+        <button class="btn btn-primary btn-sm" id="staff-add">${ICONS.plus}<span>New account</span></button>
+      </div>
+    </div>
+    <p class="hint" style="margin:0 0 12px">Each volunteer or caterer signs in with their own username and password. Vouchers scanned at the redeemer are enforced against the account's assigned venue.</p>
+    <div id="staff-list">${loadingHtml()}</div>
+    <div id="staff-editor"></div>`;
+
+  document.getElementById('staff-add').addEventListener('click', () => showStaffEditor(null));
+  await refreshStaff();
+}
+
+async function refreshStaff() {
+  try {
+    const [staff, venues] = await Promise.all([
+      API.get('/admin/staff', true),
+      API.get('/locations'),
+    ]);
+    adminState.staff = staff || [];
+    adminState.venues = venues || [];
+  } catch (e) { handleAdminErr(e); return; }
+
+  const host = document.getElementById('staff-list');
+  if (!host) return;
+  if (!adminState.staff.length) {
+    host.innerHTML = `<div class="card card-pad empty">No staff accounts yet. Click <strong>New account</strong> to create the first volunteer or caterer login.</div>`;
+    return;
+  }
+
+  const venueName = (id) => {
+    const v = (adminState.venues || []).find((x) => x.id === id);
+    return v ? v.name : (id || '—');
+  };
+  const rows = adminState.staff.map((a) => {
+    const roleLabel = (STAFF_ROLES.find((r) => r.v === a.role) || {}).label || a.role;
+    return `<tr data-staff-id="${esc(a.id)}">
+      <td><strong>${esc(a.username)}</strong></td>
+      <td><span class="chip chip-${esc(a.role)}">${esc(roleLabel)}</span></td>
+      <td>${esc(a.venueName || venueName(a.venueId))}</td>
+      <td>${a.active === false ? '<span class="chip chip-off">Disabled</span>' : '<span class="chip chip-on">Active</span>'}</td>
+      <td class="row-actions">
+        <button class="btn btn-ghost btn-sm" data-staff-edit="${esc(a.id)}">${ICONS.edit}<span>Edit</span></button>
+        <button class="btn btn-ghost btn-sm" data-staff-del="${esc(a.id)}">${ICONS.trash}<span>Delete</span></button>
+      </td>
+    </tr>`;
+  }).join('');
+
+  host.innerHTML = `<div class="card table-card"><table class="table">
+    <thead><tr><th>Username</th><th>Role</th><th>Venue</th><th>Status</th><th></th></tr></thead>
+    <tbody>${rows}</tbody></table></div>`;
+
+  host.querySelectorAll('[data-staff-edit]').forEach((b) => b.addEventListener('click', () => {
+    const acc = adminState.staff.find((a) => a.id === b.dataset.staffEdit);
+    if (acc) showStaffEditor(acc);
+  }));
+  host.querySelectorAll('[data-staff-del]').forEach((b) => b.addEventListener('click', () => {
+    const acc = adminState.staff.find((a) => a.id === b.dataset.staffDel);
+    if (!acc) return;
+    if (!confirm(`Delete staff account "${acc.username}"? Any active sessions will be revoked immediately.`)) return;
+    API.del('/admin/staff/' + encodeURIComponent(acc.id), true)
+      .then(() => { toast('Staff account removed.', 'success'); refreshStaff(); })
+      .catch(handleAdminErr);
+  }));
+}
+
+function showStaffEditor(existing) {
+  const host = document.getElementById('staff-editor');
+  if (!host) return;
+  const editing = !!existing;
+  const venues = adminState.venues || [];
+  const venueOptions = venues.length
+    ? venues.map((v) => `<option value="${esc(v.id)}" ${existing && existing.venueId === v.id ? 'selected' : ''}>${esc(v.name)}${v.type ? ` — ${esc(VENUE_TYPE_LABEL[v.type] || v.type)}` : ''}</option>`).join('')
+    : `<option value="" disabled selected>No venues configured — add one in the Venues tab first.</option>`;
+  const roleOptions = STAFF_ROLES.map((r) => `<option value="${r.v}" ${existing && existing.role === r.v ? 'selected' : ''}>${r.label}</option>`).join('');
+
+  host.innerHTML = `
+    <div class="card card-pad staff-editor" style="margin-top:14px">
+      <h3>${editing ? 'Edit staff account' : 'New staff account'}</h3>
+      <div class="grid-2">
+        <div class="field">
+          <label>Username</label>
+          <input class="input" id="stf-username" type="text" autocapitalize="off" autocomplete="off" spellcheck="false"
+                 value="${esc(existing ? existing.username : '')}" placeholder="e.g. sarah.k">
+        </div>
+        <div class="field">
+          <label>Role</label>
+          <select class="input" id="stf-role">${roleOptions}</select>
+        </div>
+        <div class="field">
+          <label>Assigned venue</label>
+          <select class="input" id="stf-venue" ${venues.length ? '' : 'disabled'}>${venueOptions}</select>
+        </div>
+        <div class="field">
+          <label>${editing ? 'Reset password (optional)' : 'Password'}</label>
+          <input class="input" id="stf-password" type="text" autocomplete="new-password"
+                 placeholder="${editing ? 'Leave blank to keep current password' : 'At least 6 characters'}">
+        </div>
+        ${editing ? `<div class="field">
+          <label>Status</label>
+          <label class="switch"><input type="checkbox" id="stf-active" ${existing.active === false ? '' : 'checked'}><span>Account is active</span></label>
+        </div>` : ''}
+      </div>
+      <div class="row-actions" style="margin-top:14px">
+        <button class="btn btn-primary" id="stf-save">${ICONS.check}<span>${editing ? 'Save changes' : 'Create account'}</span></button>
+        <button class="btn btn-ghost" id="stf-cancel">${ICONS.close}<span>Cancel</span></button>
+      </div>
+    </div>`;
+
+  document.getElementById('stf-cancel').addEventListener('click', () => { host.innerHTML = ''; });
+  document.getElementById('stf-save').addEventListener('click', async () => {
+    const payload = {
+      username: val('stf-username').trim().toLowerCase(),
+      role: val('stf-role'),
+      venueId: val('stf-venue'),
+    };
+    const pwd = val('stf-password');
+    if (pwd) payload.password = pwd;
+    if (editing) payload.active = document.getElementById('stf-active').checked;
+    try {
+      if (editing) await API.put('/admin/staff/' + encodeURIComponent(existing.id), payload, true);
+      else await API.post('/admin/staff', payload, true);
+      toast(editing ? 'Staff account updated.' : 'Staff account created.', 'success');
+      host.innerHTML = '';
+      refreshStaff();
+    } catch (e) { toast(e.message || 'Save failed.', 'error'); }
+  });
 }
 
 /* =============================================================================

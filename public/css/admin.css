@@ -410,3 +410,140 @@
 .cp-tag { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: .72rem; font-weight: 700; }
 .cp-tag-gen { background: var(--accent-soft); color: var(--accent); }
 .cp-tag-redeem { background: var(--good-soft); color: var(--good); }
+
+/* =============================================================================
+   Login — mode toggle (staff account vs operator key)
+   ========================================================================== */
+
+.login-mode-toggle {
+  display: flex; gap: 4px; padding: 4px; margin: 0 0 18px;
+  background: var(--surface-2); border: 1px solid var(--line);
+  border-radius: 999px;
+}
+.login-mode-toggle button {
+  flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  border: 0; background: transparent; cursor: pointer;
+  padding: 8px 10px; border-radius: 999px;
+  font: inherit; font-size: .85rem; font-weight: 600; color: var(--muted);
+  transition: background .15s, color .15s;
+}
+.login-mode-toggle button:hover { color: var(--ink); }
+.login-mode-toggle button.active { background: var(--accent); color: #fff; }
+.login-mode-toggle svg { width: 15px; height: 15px; }
+
+/* =============================================================================
+   Redeemer — venue banner (AFC gold treatment) + cross-venue mismatch state
+   ========================================================================== */
+
+.venue-banner {
+  position: relative; display: flex; align-items: center; gap: 16px;
+  padding: 16px 20px; margin: 0 0 18px;
+  border-radius: var(--r);
+  color: #fff;
+  background:
+    radial-gradient(circle at 100% 0%, rgba(255, 220, 130, .35), transparent 55%),
+    linear-gradient(135deg, #b8860b 0%, #d4a017 45%, #f7d367 100%);
+  border: 1px solid rgba(255, 233, 170, .55);
+  box-shadow: 0 8px 22px -12px rgba(120, 80, 0, .55), inset 0 1px 0 rgba(255, 255, 255, .35);
+  overflow: hidden;
+}
+.venue-banner::after {
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(180deg, rgba(255, 255, 255, .18) 0%, transparent 40%);
+}
+.venue-banner-admin {
+  background:
+    radial-gradient(circle at 100% 0%, rgba(180, 200, 255, .3), transparent 55%),
+    linear-gradient(135deg, #1c3468 0%, #2f4d94 55%, #6b83c0 100%);
+  border-color: rgba(180, 200, 255, .5);
+}
+.venue-banner-icon {
+  flex: none; width: 44px; height: 44px; border-radius: 12px;
+  display: grid; place-items: center; color: #fff;
+  background: rgba(0, 0, 0, .22); border: 1px solid rgba(255, 255, 255, .28);
+}
+.venue-banner-icon svg { width: 24px; height: 24px; }
+.venue-banner-main { min-width: 0; }
+.venue-banner-eyebrow {
+  font-size: .68rem; text-transform: uppercase; letter-spacing: .12em;
+  font-weight: 700; opacity: .85;
+}
+.venue-banner-name {
+  font-size: 1.35rem; font-weight: 800; line-height: 1.15; margin-top: 2px;
+  letter-spacing: -.01em;
+}
+.venue-banner-sub { margin-top: 4px; font-size: .82rem; opacity: .92; }
+
+/* Extra staff role badge (per-user login). Adds a small venue chip beside it. */
+.role-badge-staff {
+  background: rgba(212, 160, 23, .35);
+  border-color: rgba(255, 220, 130, .6);
+}
+.role-badge-venue {
+  display: inline-flex; align-items: center; gap: 5px;
+  margin-left: 8px; padding: 4px 9px; border-radius: 999px;
+  font-size: .72rem; font-weight: 600; color: #fff;
+  background: rgba(255, 255, 255, .12);
+  border: 1px solid rgba(255, 255, 255, .22);
+}
+.role-badge-venue svg { width: 12px; height: 12px; }
+
+/* Wrong-venue mismatch — high-contrast panel above the standard details block. */
+.redeem-result-card.state-wrong-venue {
+  background: var(--bad-soft);
+  border-color: #f3c4c4;
+  border-width: 2px;
+}
+.rr-venue-mismatch {
+  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px;
+  padding: 14px 16px; margin: 8px 0 12px;
+  background: #fff; border: 1px solid #f0c9c9; border-radius: var(--r-sm);
+}
+.rr-vm-row { min-width: 0; text-align: center; }
+.rr-vm-row span {
+  display: block; font-size: .7rem; text-transform: uppercase; letter-spacing: .1em;
+  font-weight: 700; color: var(--faint); margin-bottom: 4px;
+}
+.rr-vm-row strong { font-size: .98rem; font-weight: 700; color: var(--ink); word-break: break-word; }
+.rr-vm-voucher strong { color: var(--bad); }
+.rr-vm-user strong    { color: var(--accent); }
+.rr-vm-vs {
+  font-weight: 800; font-size: 1.4rem; color: var(--bad);
+  padding: 0 6px;
+}
+
+/* =============================================================================
+   Staff Accounts manager (admin-only tab)
+   ========================================================================== */
+
+.table-card { padding: 0; overflow: hidden; }
+.table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+.table th, .table td { padding: 12px 14px; text-align: left; }
+.table th {
+  background: var(--surface-2);
+  font-size: .72rem; text-transform: uppercase; letter-spacing: .05em;
+  color: var(--faint); font-weight: 700; border-bottom: 1px solid var(--line);
+}
+.table td { border-top: 1px solid var(--line-2); }
+.table td.row-actions { text-align: right; white-space: nowrap; }
+.table td.row-actions .btn { margin-left: 6px; }
+
+.chip {
+  display: inline-block; padding: 3px 10px; border-radius: 999px;
+  font-size: .72rem; font-weight: 700; letter-spacing: .02em;
+  background: var(--surface-2); color: var(--muted); border: 1px solid var(--line);
+}
+.chip-volunteer { color: #226b48; background: #dff3e6; border-color: #b7dfc4; }
+.chip-caterer   { color: #b25e00; background: #fbe9cf; border-color: #efd0a3; }
+.chip-on        { color: var(--good); background: var(--good-soft); border-color: #bce6cc; }
+.chip-off       { color: var(--bad);  background: var(--bad-soft);  border-color: #f3c4c4; }
+
+.staff-editor h3 { margin: 0 0 12px; font-size: 1.05rem; }
+.grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 640px) { .grid-2 { grid-template-columns: 1fr; } }
+.grid-2 .field label {
+  display: block; font-size: .78rem; font-weight: 600;
+  color: var(--muted); margin-bottom: 4px;
+}
+.switch { display: inline-flex; align-items: center; gap: 8px; font-size: .88rem; }
+.switch input { width: 16px; height: 16px; }

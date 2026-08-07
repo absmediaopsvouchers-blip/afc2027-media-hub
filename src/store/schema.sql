@@ -104,3 +104,29 @@ CREATE TABLE IF NOT EXISTS voucher_logs (
   "timestamp"          TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_voucher_logs_acr ON voucher_logs (accreditation_number);
+
+-- Venue-scoped staff accounts (volunteers / caterers). Each account is bound
+-- to a single venue; the redemption endpoint blocks any voucher whose venue
+-- doesn't match the signed-in staff account's venue.
+CREATE TABLE IF NOT EXISTS staff_accounts (
+  id             TEXT PRIMARY KEY,
+  username       TEXT NOT NULL UNIQUE,
+  password_hash  TEXT NOT NULL,
+  password_salt  TEXT NOT NULL,
+  role           TEXT NOT NULL DEFAULT 'volunteer', -- 'volunteer' | 'caterer'
+  venue_id       TEXT NOT NULL,
+  venue_name     TEXT NOT NULL,                     -- snapshot of the venue name at assignment
+  active         BOOLEAN NOT NULL DEFAULT true,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Active bearer sessions for staff accounts. Presented as the x-staff-token
+-- header on /api/admin/redeem; pruned on new login and on delete.
+CREATE TABLE IF NOT EXISTS staff_sessions (
+  token       TEXT PRIMARY KEY,
+  staff_id    TEXT NOT NULL,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at  TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_staff_sessions_staff ON staff_sessions (staff_id);

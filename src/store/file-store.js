@@ -453,6 +453,75 @@ async function findAcrMealVouchers({ accreditationNumber, locationId, mealType, 
   );
 }
 
+// ---- staff accounts (venue-scoped volunteers / caterers) --------------------
+// Each row: { id, username, passwordHash, passwordSalt, role, venueId,
+//             venueName, active, createdAt, updatedAt }
+// Sessions:  { token, staffId, createdAt, expiresAt }
+
+async function listStaffAccounts() {
+  return (data.staffAccounts || []).slice();
+}
+
+async function getStaffAccount(id) {
+  return (data.staffAccounts || []).find((s) => s.id === id) || null;
+}
+
+async function getStaffAccountByUsername(username) {
+  const u = String(username || '').trim().toLowerCase();
+  return (data.staffAccounts || []).find((s) => (s.username || '').toLowerCase() === u) || null;
+}
+
+async function createStaffAccount(account) {
+  if (!data.staffAccounts) data.staffAccounts = [];
+  data.staffAccounts.push(account);
+  persist();
+  return account;
+}
+
+async function updateStaffAccount(id, fields) {
+  const acc = (data.staffAccounts || []).find((s) => s.id === id);
+  if (!acc) return null;
+  Object.assign(acc, fields);
+  persist();
+  return acc;
+}
+
+async function deleteStaffAccount(id) {
+  const before = (data.staffAccounts || []).length;
+  data.staffAccounts = (data.staffAccounts || []).filter((s) => s.id !== id);
+  if (data.staffAccounts.length === before) return false;
+  // Invalidate any live sessions for this account.
+  data.staffSessions = (data.staffSessions || []).filter((r) => r.staffId !== id);
+  persist();
+  return true;
+}
+
+async function createStaffSession(session) {
+  if (!data.staffSessions) data.staffSessions = [];
+  data.staffSessions.push(session);
+  persist();
+  return session;
+}
+
+async function getStaffSession(token) {
+  return (data.staffSessions || []).find((r) => r.token === token) || null;
+}
+
+async function deleteStaffSession(token) {
+  const before = (data.staffSessions || []).length;
+  data.staffSessions = (data.staffSessions || []).filter((r) => r.token !== token);
+  if (data.staffSessions.length === before) return false;
+  persist();
+  return true;
+}
+
+async function pruneStaffSessions(nowIso) {
+  const now = String(nowIso || new Date().toISOString());
+  const before = (data.staffSessions || []).length;
+  data.staffSessions = (data.staffSessions || []).filter((r) => (r.expiresAt || '') > now);
+  if (data.staffSessions.length !== before) persist();
+}
+
 // ---- push subscriptions (Web Push) -------------------------------------------
 
 async function listPushSubscriptions() {
@@ -537,4 +606,14 @@ module.exports = {
   listVoucherLogsByAccreditation,
   findActiveVouchersByAccreditation,
   findAcrMealVouchers,
+  listStaffAccounts,
+  getStaffAccount,
+  getStaffAccountByUsername,
+  createStaffAccount,
+  updateStaffAccount,
+  deleteStaffAccount,
+  createStaffSession,
+  getStaffSession,
+  deleteStaffSession,
+  pruneStaffSessions,
 };

@@ -40,6 +40,7 @@
 
 const express = require('express');
 const os = require('os');
+const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
 const QRCode = require('qrcode');
 const store = require('./store');
@@ -307,15 +308,6 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-/** Gate the redeemer endpoint behind either the admin key or the volunteer key (headers only). */
-function requireRedeemAccess(req, res, next) {
-  const adminKey = req.get('x-admin-key');
-  if (adminKey && adminKey === ADMIN_KEY) { req.role = 'admin'; return next(); }
-  const volunteerKey = req.get('x-volunteer-key');
-  if (volunteerKey && volunteerKey === VOLUNTEER_KEY) { req.role = 'volunteer'; return next(); }
-  return res.status(401).json({ error: 'Unauthorized — invalid key.' });
-}
-
 /**
  * Gate CMS endpoints reserved for News / Press / Transport content. Admits the
  * admin key (full access) or the editor key (content-only, no analytics, no
@@ -327,6 +319,84 @@ function requireContentEditor(req, res, next) {
   if (adminKey && adminKey === ADMIN_KEY) { req.role = 'admin'; return next(); }
   const editorKey = req.get('x-editor-key');
   if (EDITOR_KEY && editorKey && editorKey === EDITOR_KEY) { req.role = 'editor'; return next(); }
+  return res.status(401).json({ error: 'Unauthorized — invalid key.' });
+}
+
+// ---- staff accounts (venue-scoped) ------------------------------------------
+// Scrypt with a per-account salt; parameters chosen so verification stays under
+// ~50 ms on modest hardware but is still expensive enough for an offline
+// attacker to slow to a crawl.
+const SCRYPT_KEYLEN = 64;
+const STAFF_SESSION_HOURS = 12;
+const STAFF_ROLES = ['volunteer', 'caterer'];
+const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{2,31}$/i;
+
+function hashStaffPassword(password, saltHex) {
+  const salt = saltHex ? Buffer.from(saltHex, 'hex') : crypto.randomBytes(16);
+  const hash = crypto.scryptSync(String(password), salt, SCRYPT_KEYLEN);
+  return { passwordSalt: salt.toString('hex'), passwordHash: hash.toString('hex') };
+}
+
+function verifyStaffPassword(password, saltHex, expectedHex) {
+  try {
+    const salt = Buffer.from(saltHex, 'hex');
+    const expected = Buffer.from(expectedHex, 'hex');
+    const actual = crypto.scryptSync(String(password), salt, expected.length);
+    return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+  } catch (e) {
+    return false;
+  }
+}
+
+function newStaffToken() {
+  return 'st_' + crypto.randomBytes(24).toString('hex');
+}
+
+/** Public projection of a staff account (never leaks the hash / salt). */
+function publicStaff(a) {
+  if (!a) return null;
+  return {
+    id: a.id,
+    username: a.username,
+    role: a.role,
+    venueId: a.venueId,
+    venueName: a.venueName,
+    active: a.active !== false,
+    createdAt: a.createdAt,
+    updatedAt: a.updatedAt || a.createdAt,
+  };
+}
+
+/**
+ * Resolve the current caller into { role, staff }. Staff bearer wins over the
+ * shared volunteer key so a venue-bound account is scoped even if both are
+ * presented. On failure calls next with a 401; on success attaches req.role /
+ * req.staff and calls next.
+ */
+async function requireRedeemer(req, res, next) {
+  const staffToken = req.get('x-staff-token');
+  if (staffToken) {
+    try {
+      const session = await store.getStaffSession(staffToken);
+      if (!session || (session.expiresAt || '') <= new Date().toISOString()) {
+        return res.status(401).json({ code: 'STAFF_SESSION_EXPIRED', error: 'Your session has expired. Please sign in again.' });
+      }
+      const staff = await store.getStaffAccount(session.staffId);
+      if (!staff || staff.active === false) {
+        return res.status(401).json({ code: 'STAFF_ACCOUNT_DISABLED', error: 'This account is no longer active.' });
+      }
+      req.role = 'staff';
+      req.staff = staff;
+      return next();
+    } catch (err) {
+      console.error('[staff] session lookup failed:', err.message);
+      return res.status(500).json({ error: 'Server error. Please try again.' });
+    }
+  }
+  const adminKey = req.get('x-admin-key');
+  if (adminKey && adminKey === ADMIN_KEY) { req.role = 'admin'; return next(); }
+  const volunteerKey = req.get('x-volunteer-key');
+  if (volunteerKey && volunteerKey === VOLUNTEER_KEY) { req.role = 'volunteer'; return next(); }
   return res.status(401).json({ error: 'Unauthorized — invalid key.' });
 }
 
@@ -805,13 +875,145 @@ function shareBaseUrl(req) {
 //  ADMIN
 // =============================================================================
 
-router.post('/admin/login', loginLimiter, (req, res) => {
+router.post('/admin/login', loginLimiter, wrap(async (req, res) => {
+  // The dashboard's unlock screen accepts either the shared operator key OR
+  // a per-user staff account (username + password) — both call this endpoint
+  // so the client only has one login flow to render.
+  const username = String(req.body.username || '').trim().toLowerCase();
+  const password = String(req.body.password || '');
+  if (username && password) {
+    const account = await store.getStaffAccountByUsername(username);
+    if (!account || account.active === false || !verifyStaffPassword(password, account.passwordSalt, account.passwordHash)) {
+      return res.status(401).json({ error: 'Incorrect username or password.' });
+    }
+    // Housekeeping: drop expired sessions before issuing a new one.
+    try { await store.pruneStaffSessions(new Date().toISOString()); } catch (e) { /* non-fatal */ }
+    const now = new Date();
+    const session = {
+      token: newStaffToken(),
+      staffId: account.id,
+      createdAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + STAFF_SESSION_HOURS * 3600 * 1000).toISOString(),
+    };
+    await store.createStaffSession(session);
+    return res.json({ ok: true, role: 'staff', token: session.token, staff: publicStaff(account), expiresAt: session.expiresAt });
+  }
   const key = String(req.body.key || '');
   if (key === ADMIN_KEY) return res.json({ ok: true, role: 'admin' });
   if (key === VOLUNTEER_KEY) return res.json({ ok: true, role: 'volunteer' });
   if (EDITOR_KEY && key === EDITOR_KEY) return res.json({ ok: true, role: 'editor' });
   return res.status(401).json({ error: 'Incorrect key.' });
-});
+}));
+
+// Staff logout — best-effort session revoke. Idempotent.
+router.post('/admin/logout', wrap(async (req, res) => {
+  const token = req.get('x-staff-token') || String(req.body.token || '');
+  if (token) { try { await store.deleteStaffSession(token); } catch (e) { /* non-fatal */ } }
+  res.json({ ok: true });
+}));
+
+// ---- Staff account manager (admin) ------------------------------------------
+
+function normalizeStaffPayload(body, { requirePassword }) {
+  const username = String(body.username || '').trim().toLowerCase();
+  if (!USERNAME_RE.test(username)) {
+    return { error: 'Username must be 3–32 characters (letters, digits, dot, underscore or hyphen).' };
+  }
+  const role = String(body.role || 'volunteer').trim().toLowerCase();
+  if (!STAFF_ROLES.includes(role)) {
+    return { error: `Role must be one of: ${STAFF_ROLES.join(', ')}.` };
+  }
+  const venueId = String(body.venueId || '').trim();
+  if (!venueId) return { error: 'Please assign a venue.' };
+  const password = String(body.password || '');
+  if (requirePassword && password.length < 6) {
+    return { error: 'Password must be at least 6 characters.' };
+  }
+  if (!requirePassword && password && password.length < 6) {
+    return { error: 'Password must be at least 6 characters.' };
+  }
+  return { username, role, venueId, password };
+}
+
+router.get('/admin/staff', requireAdmin, wrap(async (req, res) => {
+  const rows = (await store.listStaffAccounts()) || [];
+  res.json(rows.map(publicStaff));
+}));
+
+router.post('/admin/staff', requireAdmin, wrap(async (req, res) => {
+  const p = normalizeStaffPayload(req.body || {}, { requirePassword: true });
+  if (p.error) return res.status(400).json({ error: p.error });
+  const venue = await store.getLocation(p.venueId);
+  if (!venue) return res.status(400).json({ error: 'Assigned venue not found.' });
+  const clash = await store.getStaffAccountByUsername(p.username);
+  if (clash) return res.status(409).json({ error: 'A staff account with that username already exists.' });
+  const now = new Date().toISOString();
+  const { passwordHash, passwordSalt } = hashStaffPassword(p.password);
+  const account = {
+    id: uid('STF'),
+    username: p.username,
+    passwordHash,
+    passwordSalt,
+    role: p.role,
+    venueId: venue.id,
+    venueName: venue.name,
+    active: req.body.active === undefined ? true : !!req.body.active,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await store.createStaffAccount(account);
+  await logAudit('staff-added', `Added ${account.role} account "${account.username}" @ ${account.venueName}.`, req.body.admin);
+  res.status(201).json(publicStaff(account));
+}));
+
+router.put('/admin/staff/:id', requireAdmin, wrap(async (req, res) => {
+  const existing = await store.getStaffAccount(req.params.id);
+  if (!existing) return res.status(404).json({ error: 'Staff account not found.' });
+  const updates = {};
+  if (req.body.username !== undefined) {
+    const username = String(req.body.username).trim().toLowerCase();
+    if (!USERNAME_RE.test(username)) {
+      return res.status(400).json({ error: 'Username must be 3–32 characters (letters, digits, dot, underscore or hyphen).' });
+    }
+    if (username !== existing.username) {
+      const clash = await store.getStaffAccountByUsername(username);
+      if (clash && clash.id !== existing.id) return res.status(409).json({ error: 'That username is already taken.' });
+    }
+    updates.username = username;
+  }
+  if (req.body.role !== undefined) {
+    const role = String(req.body.role).trim().toLowerCase();
+    if (!STAFF_ROLES.includes(role)) return res.status(400).json({ error: `Role must be one of: ${STAFF_ROLES.join(', ')}.` });
+    updates.role = role;
+  }
+  if (req.body.venueId !== undefined) {
+    const venue = await store.getLocation(String(req.body.venueId).trim());
+    if (!venue) return res.status(400).json({ error: 'Assigned venue not found.' });
+    updates.venueId = venue.id;
+    updates.venueName = venue.name;
+  }
+  if (req.body.active !== undefined) updates.active = !!req.body.active;
+  if (req.body.password) {
+    if (String(req.body.password).length < 6) {
+      return res.status(400).json({ error: 'Password must be at least 6 characters.' });
+    }
+    const { passwordHash, passwordSalt } = hashStaffPassword(req.body.password);
+    updates.passwordHash = passwordHash;
+    updates.passwordSalt = passwordSalt;
+  }
+  updates.updatedAt = new Date().toISOString();
+  const updated = await store.updateStaffAccount(existing.id, updates);
+  await logAudit('staff-updated', `Updated staff account "${updated.username}" (${updated.role} @ ${updated.venueName}).`, req.body.admin);
+  res.json(publicStaff(updated));
+}));
+
+router.delete('/admin/staff/:id', requireAdmin, wrap(async (req, res) => {
+  const existing = await store.getStaffAccount(req.params.id);
+  if (!existing) return res.status(404).json({ error: 'Staff account not found.' });
+  await store.deleteStaffAccount(existing.id);
+  await logAudit('staff-removed', `Removed staff account "${existing.username}".`, req.query.admin);
+  res.json({ ok: true });
+}));
 
 router.get('/analytics', requireAdmin, wrap(async (req, res) => {
   const today = todayInTz();
@@ -960,7 +1162,7 @@ router.delete('/admin/tabs/:id', requireAdmin, wrap(async (req, res) => {
 
 // ---- Catering Staff Voucher Redeemer ----------------------------------------
 
-router.post('/admin/redeem', redeemLimiter, requireRedeemAccess, wrap(async (req, res) => {
+router.post('/admin/redeem', redeemLimiter, requireRedeemer, wrap(async (req, res) => {
   const id = normalizeVoucherId(req.body.voucherId || req.body.id);
   if (!id) return res.status(400).json({ code: 'INVALID', error: 'Please scan or enter a voucher ID.' });
 
@@ -968,6 +1170,18 @@ router.post('/admin/redeem', redeemLimiter, requireRedeemAccess, wrap(async (req
   const v = await store.getVoucher(id);
   if (!v) {
     return res.status(404).json({ code: 'NOT_FOUND', error: `No voucher found for "${id}".` });
+  }
+
+  // Venue-scope check — a staff account is bound to exactly one venue and
+  // must not redeem vouchers issued for a different one. Admins keep their
+  // global override; the shared volunteer key is unscoped by design (legacy).
+  if (req.staff && v.locationId !== req.staff.venueId) {
+    return res.status(403).json({
+      code: 'WRONG_VENUE',
+      error: `Access Denied: This voucher is valid for ${v.locationName}, but you are logged into ${req.staff.venueName}.`,
+      voucher: v,
+      staffVenue: { id: req.staff.venueId, name: req.staff.venueName },
+    });
   }
 
   const status = effectiveStatus(v, today);
@@ -1000,7 +1214,9 @@ router.post('/admin/redeem', redeemLimiter, requireRedeemAccess, wrap(async (req
   logVoucher('REDEEMED', redeemed, {
     shiftWindow: redeemed.mealType,
     location: redeemed.locationName,
-    scannedBy: req.role || 'staff',
+    scannedBy: req.staff
+      ? `${req.staff.username} (${req.staff.role} @ ${req.staff.venueName})`
+      : (req.role || 'staff'),
   });
 
   res.json({ ok: true, code: 'REDEEMED', voucher: redeemed });

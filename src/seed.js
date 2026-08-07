@@ -67,6 +67,16 @@ function getSeedData() {
     // client's accreditation number (see the VoucherLogs feature).
     voucherLogs: [],
 
+    // Venue-scoped staff accounts (volunteers / caterers). Admin manages via
+    // the Staff Accounts tab. Each account is bound to a single venue and
+    // presented as a bearer token at /api/admin/redeem, which enforces that
+    // the scanned voucher's venue matches the account's assigned venue.
+    staffAccounts: [],
+
+    // Active bearer sessions for staff accounts. Kept small (housekeeping
+    // clears expired ones on next login); each row is { token, staffId, expiresAt }.
+    staffSessions: [],
+
     // Managed content categories (used by the News feed). Admin-editable so new
     // categories can be added without code changes. Each has a display colour.
     categories: [

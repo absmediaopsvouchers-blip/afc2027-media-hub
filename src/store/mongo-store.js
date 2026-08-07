@@ -89,7 +89,26 @@ async function init() {
   voucherLogSchema.index({ accreditationNumber: 1, timestamp: -1 });
   const VoucherLog = model('VoucherLog', voucherLogSchema);
 
-  models = { Meta, Location, User, Voucher, News, Press, Transport, Category, Team, Room, Settings, Tab, Audit, PushSubscription, VoucherLog };
+  const StaffAccount = model('StaffAccount', new Schema({
+    id: { type: String, unique: true },
+    username: { type: String, unique: true },
+    passwordHash: String,
+    passwordSalt: String,
+    role: String,
+    venueId: String,
+    venueName: String,
+    active: { type: Boolean, default: true },
+    createdAt: String,
+    updatedAt: String,
+  }, opts));
+  const StaffSession = model('StaffSession', new Schema({
+    token: { type: String, unique: true },
+    staffId: { type: String, index: true },
+    createdAt: String,
+    expiresAt: String,
+  }, opts));
+
+  models = { Meta, Location, User, Voucher, News, Press, Transport, Category, Team, Room, Settings, Tab, Audit, PushSubscription, VoucherLog, StaffAccount, StaffSession };
 
   // Ensure indexes (incl. the unique voucher constraint) are built.
   await Promise.all(Object.values(models).map((m) => m.init()));
@@ -444,6 +463,55 @@ function pick(obj, keys) {
   return out;
 }
 
+// ---- staff accounts (venue-scoped volunteers / caterers) --------------------
+
+async function listStaffAccounts() {
+  return (await models.StaffAccount.find().sort({ username: 1 }).lean()).map(strip);
+}
+
+async function getStaffAccount(id) {
+  return strip(await models.StaffAccount.findOne({ id }).lean());
+}
+
+async function getStaffAccountByUsername(username) {
+  const u = String(username || '').trim().toLowerCase();
+  return strip(await models.StaffAccount.findOne({ username: u }).lean());
+}
+
+async function createStaffAccount(account) {
+  await models.StaffAccount.create(account);
+  return account;
+}
+
+async function updateStaffAccount(id, fields) {
+  const allowed = pick(fields, ['username', 'passwordHash', 'passwordSalt', 'role', 'venueId', 'venueName', 'active', 'updatedAt']);
+  return strip(await models.StaffAccount.findOneAndUpdate({ id }, { $set: allowed }, { new: true }).lean());
+}
+
+async function deleteStaffAccount(id) {
+  await models.StaffSession.deleteMany({ staffId: id });
+  const r = await models.StaffAccount.deleteOne({ id });
+  return r.deletedCount > 0;
+}
+
+async function createStaffSession(session) {
+  await models.StaffSession.create(session);
+  return session;
+}
+
+async function getStaffSession(token) {
+  return strip(await models.StaffSession.findOne({ token }).lean());
+}
+
+async function deleteStaffSession(token) {
+  const r = await models.StaffSession.deleteOne({ token });
+  return r.deletedCount > 0;
+}
+
+async function pruneStaffSessions(nowIso) {
+  await models.StaffSession.deleteMany({ expiresAt: { $lte: nowIso || new Date().toISOString() } });
+}
+
 module.exports = {
   backend,
   init,
@@ -504,4 +572,14 @@ module.exports = {
   listVoucherLogsByAccreditation,
   findActiveVouchersByAccreditation,
   findAcrMealVouchers,
+  listStaffAccounts,
+  getStaffAccount,
+  getStaffAccountByUsername,
+  createStaffAccount,
+  updateStaffAccount,
+  deleteStaffAccount,
+  createStaffSession,
+  getStaffSession,
+  deleteStaffSession,
+  pruneStaffSessions,
 };

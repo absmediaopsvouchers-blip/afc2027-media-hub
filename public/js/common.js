@@ -12,10 +12,32 @@ const Admin = {
   setKey(k) { sessionStorage.setItem('mh.adminKey', k); },
   role() { return sessionStorage.getItem('mh.adminRole') || 'admin'; },
   setRole(r) { sessionStorage.setItem('mh.adminRole', r); },
+  // Per-user staff sessions (volunteer / caterer). Distinct from the shared
+  // admin/volunteer/editor keys — the token identifies the individual account
+  // and carries a venue binding server-side.
+  staffToken() { return sessionStorage.getItem('mh.staffToken') || ''; },
+  setStaffToken(t) { sessionStorage.setItem('mh.staffToken', t || ''); },
+  staff() {
+    try { return JSON.parse(sessionStorage.getItem('mh.staff') || 'null') || null; }
+    catch (e) { return null; }
+  },
+  setStaff(s) {
+    if (s) sessionStorage.setItem('mh.staff', JSON.stringify(s));
+    else sessionStorage.removeItem('mh.staff');
+  },
+  isStaff() { return this.role() === 'staff' && !!this.staffToken(); },
   isVolunteer() { return this.role() === 'volunteer'; },
   isEditor() { return this.role() === 'editor'; },
   isAdmin() { return this.role() === 'admin'; },
-  clear() { sessionStorage.removeItem('mh.adminKey'); sessionStorage.removeItem('mh.adminRole'); },
+  // Anyone who can operate the voucher redeemer — admin, legacy volunteer key,
+  // or a per-user staff account. Used to gate the Redeemer tab in the UI.
+  canRedeem() { return this.isAdmin() || this.isVolunteer() || this.isStaff(); },
+  clear() {
+    sessionStorage.removeItem('mh.adminKey');
+    sessionStorage.removeItem('mh.adminRole');
+    sessionStorage.removeItem('mh.staffToken');
+    sessionStorage.removeItem('mh.staff');
+  },
 };
 
 const API = {
@@ -27,10 +49,14 @@ const API = {
       opts.body = JSON.stringify(body);
     }
     if (admin) {
-      const headerName = Admin.isVolunteer() ? 'x-volunteer-key'
-        : Admin.isEditor() ? 'x-editor-key'
-        : 'x-admin-key';
-      headers[headerName] = Admin.key();
+      if (Admin.isStaff()) {
+        headers['x-staff-token'] = Admin.staffToken();
+      } else {
+        const headerName = Admin.isVolunteer() ? 'x-volunteer-key'
+          : Admin.isEditor() ? 'x-editor-key'
+          : 'x-admin-key';
+        headers[headerName] = Admin.key();
+      }
     }
 
     let res;
