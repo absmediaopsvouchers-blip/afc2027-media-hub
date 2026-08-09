@@ -13,7 +13,7 @@
  * concurrent requests across multiple cloud instances.
  */
 
-const { getSeedData } = require('../seed');
+const { getSeedData, ASIAN_CUP_2027_STADIUMS, matchdaysForVenueName, codeForVenueName } = require('../seed');
 
 const backend = 'postgres';
 let pool = null;
@@ -51,6 +51,48 @@ async function init() {
   await seedTeamsIfEmpty();
   await seedRoomsIfEmpty();
   await seedCategoriesIfEmpty();
+  await seedAsianCupDefaults();
+}
+
+// Idempotent enrichment run on every boot. Adds any AFC Asian Cup 2027 stadium
+// that isn't already represented (matched by keyword against existing names so
+// a legacy "King Fahd International Stadium" prevents a duplicate insert), and
+// inserts any matchdays that are missing. Never overwrites existing rows.
+async function seedAsianCupDefaults() {
+  const { rows: locRows } = await q('SELECT id, name, type FROM locations');
+  // Keyword match must be scoped to Stadium rows only, otherwise a like-named
+  // Training or MMC venue would block a stadium insert (e.g. legacy prod
+  // "Al-Shabab Club Training Field" vs canonical "Al-Shabab Stadium").
+  const stadiumNames = locRows.filter((r) => r.type === 'Stadium').map((r) => String(r.name || '').toLowerCase());
+  const existingIds = new Set(locRows.map((r) => r.id));
+
+  for (const s of ASIAN_CUP_2027_STADIUMS) {
+    const matched = existingIds.has(s.id) || stadiumNames.some((n) => s.keywords.some((k) => n.includes(k)));
+    if (matched) continue;
+    await q('INSERT INTO locations (id, name, type, zone, "window", code) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO NOTHING',
+      [s.id, s.name, 'Stadium', `${s.city} — Stadium`, 'Match windows', s.code]);
+  }
+
+  // Backfill missing 3-letter code on any location we can resolve by name.
+  const { rows: needCodes } = await q("SELECT id, name FROM locations WHERE code IS NULL OR code = ''");
+  for (const loc of needCodes) {
+    const code = codeForVenueName(loc.name);
+    if (code) await q('UPDATE locations SET code = $1 WHERE id = $2', [code, loc.id]);
+  }
+
+  const { rows: stadiums } = await q("SELECT id, name FROM locations WHERE type = 'Stadium'");
+  for (const loc of stadiums) {
+    const dates = matchdaysForVenueName(loc.name);
+    for (const date of dates) {
+      const id = 'MD-' + Math.random().toString(36).slice(2, 8).toUpperCase();
+      await q(
+        `INSERT INTO venue_matchdays (id, venue_id, date, note)
+         VALUES ($1,$2,$3,$4)
+         ON CONFLICT (venue_id, date) DO NOTHING`,
+        [id, loc.id, date, 'AFC Asian Cup 2027']
+      );
+    }
+  }
 }
 
 function q(text, params) {
@@ -70,8 +112,10 @@ async function migrate() {
       name     TEXT NOT NULL,
       type     TEXT NOT NULL,
       zone     TEXT,
-      "window" TEXT
+      "window" TEXT,
+      code     TEXT
     );
+    ALTER TABLE locations ADD COLUMN IF NOT EXISTS code TEXT;
     CREATE TABLE IF NOT EXISTS users (
       email                TEXT PRIMARY KEY,
       accreditation_number TEXT NOT NULL,
@@ -236,8 +280,8 @@ async function seedIfEmpty() {
 
   for (const l of seed.locations) {
     await q(
-      'INSERT INTO locations (id, name, type, zone, "window") VALUES ($1,$2,$3,$4,$5) ON CONFLICT (id) DO NOTHING',
-      [l.id, l.name, l.type, l.zone, l.window]
+      'INSERT INTO locations (id, name, type, zone, "window", code) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO NOTHING',
+      [l.id, l.name, l.type, l.zone, l.window, l.code || null]
     );
   }
   for (const u of seed.users) {
@@ -360,14 +404,14 @@ async function getLocation(id) {
 }
 
 async function createLocation(loc) {
-  await q('INSERT INTO locations (id, name, type, zone, "window") VALUES ($1,$2,$3,$4,$5)', [
-    loc.id, loc.name, loc.type, loc.zone, loc.window,
+  await q('INSERT INTO locations (id, name, type, zone, "window", code) VALUES ($1,$2,$3,$4,$5,$6)', [
+    loc.id, loc.name, loc.type, loc.zone, loc.window, loc.code || null,
   ]);
   return loc;
 }
 
 async function updateLocation(id, fields) {
-  const allowed = ['name', 'type', 'zone', 'window'];
+  const allowed = ['name', 'type', 'zone', 'window', 'code'];
   const sets = [];
   const vals = [];
   for (const f of allowed) {

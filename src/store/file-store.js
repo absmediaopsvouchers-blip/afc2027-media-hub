@@ -16,7 +16,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { getSeedData } = require('../seed');
+const { getSeedData, ASIAN_CUP_2027_STADIUMS, matchdaysForVenueName, codeForVenueName } = require('../seed');
 
 // Override the data file with the DATA_FILE env var (handy for running a second
 // isolated instance, e.g. tests, without touching the live data.json).
@@ -51,11 +51,70 @@ async function init() {
       data = getSeedData();
       persist();
     }
+    // Idempotent enrichment: fill in any AFC Asian Cup 2027 stadiums that
+    // aren't already in the locations list, and any matchdays that aren't
+    // already in venueMatchdays. Never overwrites existing rows.
+    if (backfillAsianCupDefaults()) persist();
   } catch (err) {
     console.error('[store:file] data.json was missing or unreadable — re-seeding.', err.message);
     data = getSeedData();
     persist();
   }
+}
+
+function backfillAsianCupDefaults() {
+  let changed = false;
+  if (!Array.isArray(data.locations)) data.locations = [];
+  if (!Array.isArray(data.venueMatchdays)) data.venueMatchdays = [];
+
+  // 1) Add any missing canonical stadium (matched by keyword against existing
+  //    names, so a legacy "King Fahd International Stadium" prevents a
+  //    duplicate insert of the canonical "King Fahd Sports City Stadium").
+  for (const s of ASIAN_CUP_2027_STADIUMS) {
+    const already = data.locations.some((l) => {
+      if (l.id === s.id) return true;
+      // Only Stadium-type rows count as a canonical match — otherwise a
+      // like-named Training or MMC venue would block the stadium insert
+      // (e.g. "Al-Shabab Club Training Field" vs "Al-Shabab Stadium").
+      if (l.type !== 'Stadium') return false;
+      const n = String(l.name || '').toLowerCase();
+      return s.keywords.some((k) => n.includes(k));
+    });
+    if (!already) {
+      data.locations.push({
+        id: s.id, name: s.name, type: 'Stadium',
+        zone: `${s.city} — Stadium`, window: 'Match windows',
+      });
+      changed = true;
+    }
+  }
+
+  // 2) Backfill the 3-letter venue code for any location missing one.
+  for (const loc of data.locations) {
+    if (loc.code && /^[A-Z]{3}$/.test(loc.code)) continue;
+    const code = codeForVenueName(loc.name);
+    if (code) { loc.code = code; changed = true; }
+  }
+
+  // 3) For every Stadium in the current locations, look up its matchday dates
+  //    via keyword match and insert any that aren't already there.
+  const seen = new Set((data.venueMatchdays || []).map((m) => `${m.venueId}::${m.date}`));
+  for (const loc of data.locations) {
+    if (loc.type !== 'Stadium') continue;
+    const dates = matchdaysForVenueName(loc.name);
+    for (const date of dates) {
+      const key = `${loc.id}::${date}`;
+      if (seen.has(key)) continue;
+      data.venueMatchdays.push({
+        id: 'MD-' + Math.random().toString(36).slice(2, 8).toUpperCase(),
+        venueId: loc.id, date, note: 'AFC Asian Cup 2027',
+        createdAt: new Date().toISOString(),
+      });
+      seen.add(key);
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 // ---- meta -------------------------------------------------------------------

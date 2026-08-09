@@ -14,7 +14,7 @@
  * indexed field, so documents map 1:1 to the shape used by the other backends.
  */
 
-const { getSeedData } = require('../seed');
+const { getSeedData, ASIAN_CUP_2027_STADIUMS, matchdaysForVenueName, codeForVenueName } = require('../seed');
 
 const backend = 'mongodb';
 let mongoose = null;
@@ -43,7 +43,7 @@ async function init() {
   const opts = { versionKey: false };
 
   const Meta = model('Meta', new Schema({ key: { type: String, unique: true }, event: String, city: String, subtitle: String }, opts));
-  const Location = model('Location', new Schema({ id: { type: String, unique: true }, name: String, type: String, zone: String, window: String }, opts));
+  const Location = model('Location', new Schema({ id: { type: String, unique: true }, name: String, type: String, zone: String, window: String, code: String }, opts));
   const User = model('User', new Schema({ email: { type: String, unique: true }, accreditationNumber: String, createdAt: String }, opts));
 
   const voucherSchema = new Schema({
@@ -132,6 +132,45 @@ async function init() {
   await seedCategoriesIfEmpty();
   await seedTeamsIfEmpty();
   await seedRoomsIfEmpty();
+  await seedAsianCupDefaults();
+}
+
+// Idempotent enrichment run on every boot. Mirrors the Postgres/file seeders:
+// adds any AFC Asian Cup 2027 stadium not already present (keyword-matched
+// against existing names) and inserts any missing matchdays.
+async function seedAsianCupDefaults() {
+  const locs = await models.Location.find().lean();
+  // Keyword match scoped to Stadium rows only — see pg-store note.
+  const stadiumNames = locs.filter((r) => r.type === 'Stadium').map((r) => String(r.name || '').toLowerCase());
+  const existingIds = new Set(locs.map((r) => r.id));
+
+  for (const s of ASIAN_CUP_2027_STADIUMS) {
+    if (existingIds.has(s.id)) continue;
+    if (stadiumNames.some((n) => s.keywords.some((k) => n.includes(k)))) continue;
+    await models.Location.create({ id: s.id, name: s.name, type: 'Stadium', zone: `${s.city} — Stadium`, window: 'Match windows', code: s.code });
+  }
+
+  // Backfill missing 3-letter code on any location we can resolve by name.
+  const needCodes = await models.Location.find({ $or: [{ code: { $exists: false } }, { code: '' }, { code: null }] }).lean();
+  for (const loc of needCodes) {
+    const code = codeForVenueName(loc.name);
+    if (code) await models.Location.updateOne({ id: loc.id }, { $set: { code } });
+  }
+
+  const stadiums = await models.Location.find({ type: 'Stadium' }).lean();
+  for (const loc of stadiums) {
+    const dates = matchdaysForVenueName(loc.name);
+    for (const date of dates) {
+      const id = 'MD-' + Math.random().toString(36).slice(2, 8).toUpperCase();
+      try {
+        await models.Matchday.updateOne(
+          { venueId: loc.id, date },
+          { $setOnInsert: { id, venueId: loc.id, date, note: 'AFC Asian Cup 2027', createdAt: new Date().toISOString() } },
+          { upsert: true }
+        );
+      } catch (e) { /* duplicate under race — safe to skip */ }
+    }
+  }
 }
 
 /** Reuse an already-compiled model if init() runs more than once. */
@@ -197,7 +236,7 @@ async function createLocation(loc) {
 }
 
 async function updateLocation(id, fields) {
-  const allowed = pick(fields, ['name', 'type', 'zone', 'window']);
+  const allowed = pick(fields, ['name', 'type', 'zone', 'window', 'code']);
   return strip(await models.Location.findOneAndUpdate({ id }, { $set: allowed }, { new: true }).lean());
 }
 

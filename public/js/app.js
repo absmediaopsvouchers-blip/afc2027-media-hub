@@ -527,7 +527,8 @@ function locationOptions(selectedId) {
       const closed = l.operatingToday === false;
       const suffix = closed ? ' — closed today' : quotaSuffix(l);
       const disabledAttr = (closed || allMealsExhausted(l)) ? 'disabled' : '';
-      html += `<option value="${esc(l.id)}" ${l.id === selectedId ? 'selected' : ''} ${disabledAttr}>${esc(l.name)}${esc(suffix)}</option>`;
+      const prefix = l.code ? `[${l.code}] ` : '';
+      html += `<option value="${esc(l.id)}" ${l.id === selectedId ? 'selected' : ''} ${disabledAttr}>${esc(prefix + l.name)}${esc(suffix)}</option>`;
     }
     html += '</optgroup>';
   }

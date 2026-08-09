@@ -577,6 +577,26 @@
 
 .chip-warn { color: #b25e00; background: #fbe9cf; border-color: #efd0a3; }
 
+/* 3-letter venue code pill (KFS, KSU, MMC, …). Monospace + tracked so it reads
+   like a code, not a badge. Small by default; sized variants for the redeemer
+   banner and the wrong-venue mismatch panel. */
+.venue-code {
+  display: inline-block; margin-right: 8px; vertical-align: middle;
+  padding: 2px 8px; border-radius: 6px;
+  font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: .7rem; font-weight: 700; letter-spacing: .1em;
+  color: var(--ink); background: var(--surface-2); border: 1px solid var(--line);
+  text-transform: uppercase;
+}
+.venue-code-sm { font-size: .68rem; padding: 1px 6px; }
+.venue-code-lg {
+  font-size: .82rem; padding: 4px 10px;
+  color: #fff; background: rgba(0, 0, 0, .22); border-color: rgba(255, 255, 255, .3);
+  letter-spacing: .14em;
+}
+/* When the code sits inside a location table cell alongside the venue name. */
+.table td .venue-code { margin-right: 8px; }
+
 /* Client-side quota-exhausted banner uses the AFC gold treatment on the meal
    voucher card so it matches the venue banner in the redeemer. */
 .alert.alert-quota {
