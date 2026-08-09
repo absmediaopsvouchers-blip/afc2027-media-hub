@@ -73,11 +73,36 @@ async function seedAsianCupDefaults() {
       [s.id, s.name, 'Stadium', `${s.city} — Stadium`, 'Match windows', s.code]);
   }
 
+  // Repair: if two or more locations somehow share a code (from a previous
+  // over-eager backfill), keep the canonical winner (whose name → code lookup
+  // still returns that code) and blank the rest so an admin can reassign.
+  const { rows: coded } = await q("SELECT id, name, code FROM locations WHERE code IS NOT NULL AND code <> ''");
+  const byCode = new Map();
+  for (const r of coded) {
+    const c = String(r.code).toUpperCase();
+    if (!byCode.has(c)) byCode.set(c, []);
+    byCode.get(c).push(r);
+  }
+  for (const [code, rows] of byCode) {
+    if (rows.length < 2) continue;
+    const canonical = rows.find((r) => codeForVenueName(r.name) === code) || rows[0];
+    for (const r of rows) {
+      if (r.id !== canonical.id) await q('UPDATE locations SET code = NULL WHERE id = $1', [r.id]);
+    }
+  }
+
   // Backfill missing 3-letter code on any location we can resolve by name.
+  // Uniqueness is enforced here (not the DB) so a fuzzy keyword collision
+  // between two similarly-named venues doesn't silently create duplicate
+  // codes — the first match wins, the rest stay empty for an admin to set.
+  const { rows: allCodes } = await q("SELECT code FROM locations WHERE code IS NOT NULL AND code <> ''");
+  const usedCodes = new Set(allCodes.map((r) => String(r.code).toUpperCase()));
   const { rows: needCodes } = await q("SELECT id, name FROM locations WHERE code IS NULL OR code = ''");
   for (const loc of needCodes) {
     const code = codeForVenueName(loc.name);
-    if (code) await q('UPDATE locations SET code = $1 WHERE id = $2', [code, loc.id]);
+    if (!code || usedCodes.has(code)) continue;
+    await q('UPDATE locations SET code = $1 WHERE id = $2', [code, loc.id]);
+    usedCodes.add(code);
   }
 
   const { rows: stadiums } = await q("SELECT id, name FROM locations WHERE type = 'Stadium'");

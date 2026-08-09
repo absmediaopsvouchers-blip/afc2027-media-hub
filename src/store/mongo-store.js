@@ -151,10 +151,16 @@ async function seedAsianCupDefaults() {
   }
 
   // Backfill missing 3-letter code on any location we can resolve by name.
+  // First match wins — subsequent keyword collisions are ignored so we never
+  // silently assign the same code to two venues.
+  const already = await models.Location.find({ code: { $regex: /^[A-Z]{3}$/ } }).lean();
+  const usedCodes = new Set(already.map((r) => String(r.code || '').toUpperCase()));
   const needCodes = await models.Location.find({ $or: [{ code: { $exists: false } }, { code: '' }, { code: null }] }).lean();
   for (const loc of needCodes) {
     const code = codeForVenueName(loc.name);
-    if (code) await models.Location.updateOne({ id: loc.id }, { $set: { code } });
+    if (!code || usedCodes.has(code)) continue;
+    await models.Location.updateOne({ id: loc.id }, { $set: { code } });
+    usedCodes.add(code);
   }
 
   const stadiums = await models.Location.find({ type: 'Stadium' }).lean();

@@ -90,10 +90,19 @@ function backfillAsianCupDefaults() {
   }
 
   // 2) Backfill the 3-letter venue code for any location missing one.
+  //    Uniqueness is enforced here so a fuzzy keyword collision between two
+  //    similarly-named venues doesn't silently create duplicate codes — the
+  //    first match wins, the rest stay empty for an admin to set.
+  const usedCodes = new Set(
+    data.locations.filter((l) => l.code && /^[A-Z]{3}$/.test(l.code)).map((l) => l.code.toUpperCase())
+  );
   for (const loc of data.locations) {
     if (loc.code && /^[A-Z]{3}$/.test(loc.code)) continue;
     const code = codeForVenueName(loc.name);
-    if (code) { loc.code = code; changed = true; }
+    if (!code || usedCodes.has(code)) continue;
+    loc.code = code;
+    usedCodes.add(code);
+    changed = true;
   }
 
   // 3) For every Stadium in the current locations, look up its matchday dates
