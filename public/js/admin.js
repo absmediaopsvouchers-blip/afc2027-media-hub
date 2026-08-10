@@ -169,6 +169,7 @@ function renderRoleBadge() {
     cls = 'role-badge role-badge-staff';
     extra = s.venueName ? `<span class="role-badge-venue" title="Assigned venue">${ICONS.map} ${esc(s.venueName)}</span>` : '';
   } else if (Admin.isEditor()) { label = 'Editor'; cls = 'role-badge role-badge-editor'; }
+  else if (Admin.isBroadcastVolunteer()) { label = 'Broadcast Vol.'; cls = 'role-badge role-badge-broadcast'; }
   else if (Admin.isVolunteer()) { label = 'Volunteer'; cls = 'role-badge role-badge-volunteer'; }
   if (!label) return;
   const chip = document.createElement('span');
@@ -232,7 +233,7 @@ function showLogin(err) {
         adminState.tab = 'redeem';
       } else {
         Admin.setKey(payload.key);
-        if (Admin.isVolunteer()) adminState.tab = 'redeem';
+        if (Admin.isVolunteer() || Admin.isBroadcastVolunteer()) adminState.tab = 'redeem';
         else if (Admin.isEditor()) adminState.tab = 'news';
       }
       showDashboard();
@@ -256,7 +257,7 @@ function staffLoginFieldsHtml() {
 }
 
 function keyLoginFieldsHtml() {
-  return `<div class="field"><input class="input" id="login-key" type="password" placeholder="Admin, volunteer or editor key" autocomplete="current-password"></div>`;
+  return `<div class="field"><input class="input" id="login-key" type="password" placeholder="Admin, volunteer, editor or broadcast key" autocomplete="current-password"></div>`;
 }
 
 // Content-editor role: News, Press Conferences and Transport CRUD only. No
@@ -271,14 +272,14 @@ function visibleTabs() {
     const ids = staff.role === 'caterer' ? ['redeem', 'quotas'] : ['redeem'];
     return ADMIN_TABS.filter((t) => ids.includes(t.id));
   }
-  if (Admin.isVolunteer()) return ADMIN_TABS.filter((t) => t.id === 'redeem');
+  if (Admin.isVolunteer() || Admin.isBroadcastVolunteer()) return ADMIN_TABS.filter((t) => t.id === 'redeem');
   if (Admin.isEditor()) return ADMIN_TABS.filter((t) => EDITOR_TAB_IDS.includes(t.id));
   return ADMIN_TABS;
 }
 
 function showDashboard() {
   document.getElementById('logout-btn').style.display = '';
-  if (Admin.isVolunteer() || Admin.isStaff()) adminState.tab = 'redeem';
+  if (Admin.isVolunteer() || Admin.isBroadcastVolunteer() || Admin.isStaff()) adminState.tab = 'redeem';
   else if (Admin.isEditor() && !EDITOR_TAB_IDS.includes(adminState.tab)) adminState.tab = 'news';
   renderRoleBadge();
   const tabs = visibleTabs();
@@ -598,7 +599,7 @@ function renderRedeemer() {
       <div class="venue-banner-icon">${ICONS.map}</div>
       <div class="venue-banner-main">
         <div class="venue-banner-eyebrow">Active venue · vouchers must match</div>
-        <div class="venue-banner-name">${staff.venueCode ? `<span class="venue-code venue-code-lg">${esc(staff.venueCode)}</span>` : ''}${esc(staff.venueName || 'No venue assigned')}</div>
+        <div class="venue-banner-name">${esc(staff.venueName || 'No venue assigned')}</div>
         <div class="venue-banner-sub">Signed in as <strong>${esc(staff.username || '')}</strong> · ${esc((STAFF_ROLES.find((r) => r.v === staff.role) || {}).label || 'Staff')}</div>
       </div>
     </div>` : (Admin.isAdmin() ? `
@@ -707,16 +708,14 @@ function showRedeemResult(kind, v, redeemedAt, triedId, message, staffVenue) {
       <button class="btn btn-ghost btn-block" id="rr-next">${ICONS.scan}<span>Next voucher</span></button>`;
   } else if (kind === 'wrong-venue') {
     const voucherVenue = (v && v.locationName) || 'another venue';
-    const voucherCode = (v && v.locationCode) || '';
     const userVenue = (staffVenue && staffVenue.name) || (Admin.staff() && Admin.staff().venueName) || 'your assigned venue';
-    const userCode = (staffVenue && staffVenue.code) || (Admin.staff() && Admin.staff().venueCode) || '';
     el.className = 'card redeem-result-card state-danger state-wrong-venue';
     el.innerHTML = `
       <div class="rr-banner">${ICONS.ban}<div class="rr-headline">ACCESS DENIED — WRONG VENUE</div></div>
       <div class="rr-venue-mismatch">
-        <div class="rr-vm-row rr-vm-voucher"><span>Voucher venue</span><strong>${voucherCode ? `<span class="venue-code venue-code-sm">${esc(voucherCode)}</span>` : ''}${esc(voucherVenue)}</strong></div>
+        <div class="rr-vm-row rr-vm-voucher"><span>Voucher venue</span><strong>${esc(voucherVenue)}</strong></div>
         <div class="rr-vm-vs">≠</div>
-        <div class="rr-vm-row rr-vm-user"><span>Your venue</span><strong>${userCode ? `<span class="venue-code venue-code-sm">${esc(userCode)}</span>` : ''}${esc(userVenue)}</strong></div>
+        <div class="rr-vm-row rr-vm-user"><span>Your venue</span><strong>${esc(userVenue)}</strong></div>
       </div>
       ${details}
       <div class="rr-foot">${esc(message || `Access Denied: This voucher is valid for ${voucherVenue}, but you are logged into ${userVenue}.`)}</div>
@@ -846,13 +845,6 @@ function venueBadge(type) {
   return `<span class="badge ${cls}">${esc(VENUE_TYPE_LABEL[type] || type)}</span>`;
 }
 
-/** Compact 3-letter venue code pill; returns '' when the venue has no code set. */
-function venueCodeBadge(code) {
-  const c = String(code || '').trim().toUpperCase();
-  if (!c) return '';
-  return `<span class="venue-code" title="Venue code">${esc(c)}</span>`;
-}
-
 function renderVenueList() {
   const el = document.getElementById('ven-list');
   if (!el) return;
@@ -861,7 +853,7 @@ function renderVenueList() {
   el.innerHTML = list.map((l) => `
     <div class="mgr-item">
       <div class="mgr-main">
-        <div class="mgr-title">${venueBadge(l.type)}${venueCodeBadge(l.code)}<span>${esc(l.name)}</span></div>
+        <div class="mgr-title">${venueBadge(l.type)}<span>${esc(l.name)}</span></div>
         <div class="mgr-sub">${esc(l.zone || '—')} · ${esc(l.window || 'no window set')} · meals: ${esc((l.allowedMeals || []).join(', ') || '—')}</div>
       </div>
       <div class="mgr-actions">
@@ -877,7 +869,7 @@ function renderVenueList() {
 
 function openVenueEditor(item) {
   const ed = document.getElementById('ven-editor');
-  const it = item || { name: '', type: 'MMC', zone: '', window: '', code: '' };
+  const it = item || { name: '', type: 'MMC', zone: '', window: '' };
   ed.innerHTML = `
     <div class="editor">
       <div class="field"><label>Venue name</label>
@@ -885,11 +877,9 @@ function openVenueEditor(item) {
       <div class="row2">
         <div class="field"><label>Type</label>
           <select class="select" id="ven-type">${VENUE_TYPES.map((t) => `<option value="${t.v}" ${t.v === it.type ? 'selected' : ''}>${t.label}</option>`).join('')}</select></div>
-        <div class="field"><label>3-letter code <span class="hint">— unique</span></label>
-          <input class="input" id="ven-code" value="${esc(it.code || '')}" placeholder="e.g. KSU" maxlength="3" style="text-transform:uppercase;letter-spacing:.1em;font-weight:700"></div>
+        <div class="field"><label>Zone</label>
+          <input class="input" id="ven-zone" value="${esc(it.zone || '')}" placeholder="e.g. Riyadh — North"></div>
       </div>
-      <div class="field"><label>Zone</label>
-        <input class="input" id="ven-zone" value="${esc(it.zone || '')}" placeholder="e.g. Riyadh — North"></div>
       <div class="field"><label>Service window</label>
         <input class="input" id="ven-window" value="${esc(it.window || '')}" placeholder="e.g. 08:00 – 23:00 or Match windows"></div>
       <div class="editor-actions">
@@ -909,12 +899,8 @@ async function saveVenue(id) {
     type: val('ven-type'),
     zone: val('ven-zone').trim(),
     window: val('ven-window').trim(),
-    code: val('ven-code').trim().toUpperCase(),
   };
   if (!payload.name) { toast('Please enter a venue name.', 'error'); return; }
-  if (payload.code && !/^[A-Z]{3}$/.test(payload.code)) {
-    toast('Venue code must be exactly three letters.', 'error'); return;
-  }
   try {
     if (id) await API.put('/locations/' + id, payload, true);
     else await API.post('/locations', payload, true);
@@ -1054,7 +1040,7 @@ function quotaRowHtml(r, date, isAdmin) {
   const customBtn = `<button class="btn btn-ghost btn-sm" data-qm-custom data-venue-id="${esc(venue.id)}" data-meal-type="${esc(mealType)}">Custom</button>`;
 
   return `<tr>
-    <td>${venueCodeBadge(venue.code)}<strong>${esc(venue.name)}</strong>${closedBadge}</td>
+    <td><strong>${esc(venue.name)}</strong>${closedBadge}</td>
     <td>${esc(label)}</td>
     <td>${statusHtml}</td>
     <td>${usageHtml}</td>
@@ -1118,7 +1104,7 @@ async function refreshMatchdays() {
   const stadiums = (venues || []).filter((v) => v.type === 'Stadium');
   const sel = document.getElementById('md-venue');
   if (sel) sel.innerHTML = stadiums.length
-    ? stadiums.map((v) => `<option value="${esc(v.id)}">${v.code ? '[' + esc(v.code) + '] ' : ''}${esc(v.name)}</option>`).join('')
+    ? stadiums.map((v) => `<option value="${esc(v.id)}">${esc(v.name)}</option>`).join('')
     : '<option value="" disabled selected>No stadium venues configured.</option>';
 
   const list = document.getElementById('md-list');
@@ -1133,7 +1119,7 @@ async function refreshMatchdays() {
     <tbody>${sorted.map((m) => `
       <tr>
         <td class="mono">${esc(m.date)}</td>
-        <td>${venueCodeBadge(m.venueCode || (stadiums.find(s=>s.id===m.venueId)||{}).code)}${esc(m.venueName || m.venueId)}</td>
+        <td>${esc(m.venueName || m.venueId)}</td>
         <td>${esc(m.note || '—')}</td>
         <td class="row-actions"><button class="btn btn-ghost btn-sm" data-md-del="${esc(m.id)}">${ICONS.trash}<span>Remove</span></button></td>
       </tr>`).join('')}</tbody></table></div>`;
@@ -1238,7 +1224,7 @@ function showStaffEditor(existing) {
   const editing = !!existing;
   const venues = adminState.venues || [];
   const venueOptions = venues.length
-    ? venues.map((v) => `<option value="${esc(v.id)}" ${existing && existing.venueId === v.id ? 'selected' : ''}>${v.code ? '[' + esc(v.code) + '] ' : ''}${esc(v.name)}${v.type ? ` — ${esc(VENUE_TYPE_LABEL[v.type] || v.type)}` : ''}</option>`).join('')
+    ? venues.map((v) => `<option value="${esc(v.id)}" ${existing && existing.venueId === v.id ? 'selected' : ''}>${esc(v.name)}${v.type ? ` — ${esc(VENUE_TYPE_LABEL[v.type] || v.type)}` : ''}</option>`).join('')
     : `<option value="" disabled selected>No venues configured — add one in the Venues tab first.</option>`;
   const roleOptions = STAFF_ROLES.map((r) => `<option value="${r.v}" ${existing && existing.role === r.v ? 'selected' : ''}>${r.label}</option>`).join('');
 

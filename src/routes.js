@@ -68,6 +68,18 @@ const VOLUNTEER_KEY = process.env.VOLUNTEER_KEY;
 // CRUD only. Optional: leave unset to disable the editor role entirely.
 const EDITOR_KEY = process.env.EDITOR_KEY || '';
 
+// Scoped secret for Broadcasting Volunteers — meal-voucher redemption ONLY,
+// and (when the MEO closed-loop gate is configured) only for vouchers whose
+// accreditation resolves to a broadcast client (HB / RTV) in the MEO Desk
+// Portal roster. Optional: leave unset to disable the role entirely.
+const BROADCAST_KEY = process.env.BROADCAST_KEY || '';
+
+// Client role codes considered "broadcasting" for the broadcast-volunteer
+// redemption scope. Mirrors BROADCAST_ROLES in the MEO Desk Portal
+// (src/lib/roles.js) — kept in lock-step so a role added there gets echoed
+// here in the same PR.
+const BROADCAST_CLIENT_ROLES = new Set(['HB', 'RTV']);
+
 // ---- rate limiting (R-4) ----------------------------------------------------
 // Brute-forcing the admin/volunteer key happens at the login endpoint, so that
 // gets the strictest limit. Public voucher creation gets a looser cap to stop
@@ -361,7 +373,6 @@ function publicStaff(a) {
     role: a.role,
     venueId: a.venueId,
     venueName: a.venueName,
-    venueCode: a.venueCode || '',
     active: a.active !== false,
     createdAt: a.createdAt,
     updatedAt: a.updatedAt || a.createdAt,
@@ -398,6 +409,11 @@ async function requireRedeemer(req, res, next) {
   if (adminKey && adminKey === ADMIN_KEY) { req.role = 'admin'; return next(); }
   const volunteerKey = req.get('x-volunteer-key');
   if (volunteerKey && volunteerKey === VOLUNTEER_KEY) { req.role = 'volunteer'; return next(); }
+  const broadcastKey = req.get('x-broadcast-key');
+  if (BROADCAST_KEY && broadcastKey && broadcastKey === BROADCAST_KEY) {
+    req.role = 'broadcast-volunteer';
+    return next();
+  }
   return res.status(401).json({ error: 'Unauthorized — invalid key.' });
 }
 
@@ -967,6 +983,7 @@ router.post('/admin/login', loginLimiter, wrap(async (req, res) => {
   if (key === ADMIN_KEY) return res.json({ ok: true, role: 'admin' });
   if (key === VOLUNTEER_KEY) return res.json({ ok: true, role: 'volunteer' });
   if (EDITOR_KEY && key === EDITOR_KEY) return res.json({ ok: true, role: 'editor' });
+  if (BROADCAST_KEY && key === BROADCAST_KEY) return res.json({ ok: true, role: 'broadcast-volunteer' });
   return res.status(401).json({ error: 'Incorrect key.' });
 }));
 
@@ -1022,7 +1039,6 @@ router.post('/admin/staff', requireAdmin, wrap(async (req, res) => {
     role: p.role,
     venueId: venue.id,
     venueName: venue.name,
-    venueCode: venue.code || '',
     active: req.body.active === undefined ? true : !!req.body.active,
     createdAt: now,
     updatedAt: now,
@@ -1057,7 +1073,6 @@ router.put('/admin/staff/:id', requireAdmin, wrap(async (req, res) => {
     if (!venue) return res.status(400).json({ error: 'Assigned venue not found.' });
     updates.venueId = venue.id;
     updates.venueName = venue.name;
-    updates.venueCode = venue.code || '';
   }
   if (req.body.active !== undefined) updates.active = !!req.body.active;
   if (req.body.password) {
@@ -1118,7 +1133,6 @@ async function decorateQuota(row) {
     ...row,
     venueName: venue ? venue.name : row.venueId,
     venueType: venue ? venue.type : '',
-    venueCode: (venue && venue.code) || '',
     generatedCount: generated,
     remaining,
     exhausted: remaining <= 0,
@@ -1150,7 +1164,7 @@ router.get('/admin/venue-quotas', requireQuotaAccess, wrap(async (req, res) => {
     date,
     quotas: decorated,
     venues: venuesInScope.map((v) => ({
-      id: v.id, name: v.name, type: v.type, code: v.code || '',
+      id: v.id, name: v.name, type: v.type,
       allowedMeals: allowedMeals(v.type),
       operatingToday: v.type === 'Stadium' ? matchdaySet.has(v.id) : true,
     })),
@@ -1416,15 +1430,39 @@ router.post('/admin/redeem', redeemLimiter, requireRedeemer, wrap(async (req, re
   // must not redeem vouchers issued for a different one. Admins keep their
   // global override; the shared volunteer key is unscoped by design (legacy).
   if (req.staff && v.locationId !== req.staff.venueId) {
-    // Look up the voucher venue's code snapshot for the mismatch panel.
-    let voucherVenueCode = '';
-    try { const lv = await store.getLocation(v.locationId); voucherVenueCode = (lv && lv.code) || ''; } catch (e) { /* non-fatal */ }
     return res.status(403).json({
       code: 'WRONG_VENUE',
       error: `Access Denied: This voucher is valid for ${v.locationName}, but you are logged into ${req.staff.venueName}.`,
-      voucher: { ...v, locationCode: voucherVenueCode },
-      staffVenue: { id: req.staff.venueId, name: req.staff.venueName, code: req.staff.venueCode || '' },
+      voucher: v,
+      staffVenue: { id: req.staff.venueId, name: req.staff.venueName },
     });
+  }
+
+  // Broadcasting-scope check — the broadcast-volunteer key is intended for
+  // HB/RTV client vouchers only. When the MEO closed-loop gate is
+  // configured, verify the client's role in the roster; when unconfigured
+  // we fail-closed (no roster = no way to prove scope), except vouchers
+  // with no accreditation are already impossible under closed-loop.
+  if (req.role === 'broadcast-volunteer') {
+    if (!meoAuth.configured) {
+      return res.status(503).json({
+        code: 'SCOPE_UNVERIFIABLE',
+        error: 'Broadcasting scope requires the MEO closed-loop gate. Ask an admin to configure MEO_SERVICE_ACCOUNT_JSON.',
+      });
+    }
+    let lookup;
+    try {
+      lookup = await meoAuth.lookupClientByAccreditation(v.accreditationNumber);
+    } catch (err) {
+      return res.status(503).json({ code: 'SCOPE_LOOKUP_FAILED', error: 'Could not verify client scope right now. Please try again.' });
+    }
+    if (!lookup.found || !BROADCAST_CLIENT_ROLES.has(lookup.role)) {
+      return res.status(403).json({
+        code: 'OUT_OF_SCOPE',
+        error: 'This voucher belongs to a non-broadcasting client. Broadcasting volunteers may only redeem HB/RTV vouchers.',
+        voucher: v,
+      });
+    }
   }
 
   const status = effectiveStatus(v, today);
@@ -1520,8 +1558,6 @@ router.get('/admin/export.xlsx', requireAdmin, wrap(async (req, res) => {
 
 // ---- Venue Manager (CMS) ----------------------------------------------------
 
-const CODE_RE = /^[A-Z]{3}$/;
-
 router.post('/locations', requireAdmin, wrap(async (req, res) => {
   const name = String(req.body.name || '').trim();
   const type = String(req.body.type || '').trim();
@@ -1529,23 +1565,12 @@ router.post('/locations', requireAdmin, wrap(async (req, res) => {
   if (!LOCATION_TYPES.includes(type)) {
     return res.status(400).json({ error: 'Type must be one of: MMC, Stadium, Training.' });
   }
-  const code = String(req.body.code || '').trim().toUpperCase();
-  if (code && !CODE_RE.test(code)) {
-    return res.status(400).json({ error: 'Code must be exactly three letters (A–Z).' });
-  }
-  if (code) {
-    const existing = await store.listLocations();
-    if (existing.some((l) => (l.code || '').toUpperCase() === code)) {
-      return res.status(409).json({ error: `Code ${code} is already used by another venue.` });
-    }
-  }
   const loc = {
     id: uid(VENUE_PREFIX[type] || 'VEN'),
     name,
     type,
     zone: String(req.body.zone || '').trim(),
     window: String(req.body.window || '').trim(),
-    code,
   };
   await store.createLocation(loc);
   res.status(201).json(loc);
@@ -1562,18 +1587,6 @@ router.put('/locations/:id', requireAdmin, wrap(async (req, res) => {
       return res.status(400).json({ error: 'Type must be one of: MMC, Stadium, Training.' });
     }
     fields.type = type;
-  }
-  if (req.body.code !== undefined) {
-    const code = String(req.body.code || '').trim().toUpperCase();
-    if (code && !CODE_RE.test(code)) {
-      return res.status(400).json({ error: 'Code must be exactly three letters (A–Z).' });
-    }
-    if (code) {
-      const existing = await store.listLocations();
-      const clash = existing.find((l) => (l.code || '').toUpperCase() === code && l.id !== req.params.id);
-      if (clash) return res.status(409).json({ error: `Code ${code} is already used by another venue.` });
-    }
-    fields.code = code;
   }
   const updated = await store.updateLocation(req.params.id, fields);
   if (!updated) return res.status(404).json({ error: 'Venue not found.' });
@@ -1853,4 +1866,4 @@ router.delete('/transport/:id', requireContentEditor, wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
-module.exports = { router, ADMIN_KEY, VOLUNTEER_KEY, EDITOR_KEY };
+module.exports = { router, ADMIN_KEY, VOLUNTEER_KEY, EDITOR_KEY, BROADCAST_KEY };

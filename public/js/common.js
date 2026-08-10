@@ -29,9 +29,13 @@ const Admin = {
   isVolunteer() { return this.role() === 'volunteer'; },
   isEditor() { return this.role() === 'editor'; },
   isAdmin() { return this.role() === 'admin'; },
+  // Broadcasting Volunteer — HB/RTV voucher redemption only. Server-side
+  // scope check verifies the voucher's accreditation against MEO before
+  // permitting a redeem; here it just gates the UI to the Redeemer tab.
+  isBroadcastVolunteer() { return this.role() === 'broadcast-volunteer'; },
   // Anyone who can operate the voucher redeemer — admin, legacy volunteer key,
-  // or a per-user staff account. Used to gate the Redeemer tab in the UI.
-  canRedeem() { return this.isAdmin() || this.isVolunteer() || this.isStaff(); },
+  // broadcasting volunteer key, or a per-user staff account.
+  canRedeem() { return this.isAdmin() || this.isVolunteer() || this.isBroadcastVolunteer() || this.isStaff(); },
   clear() {
     sessionStorage.removeItem('mh.adminKey');
     sessionStorage.removeItem('mh.adminRole');
@@ -54,6 +58,7 @@ const API = {
       } else {
         const headerName = Admin.isVolunteer() ? 'x-volunteer-key'
           : Admin.isEditor() ? 'x-editor-key'
+          : Admin.isBroadcastVolunteer() ? 'x-broadcast-key'
           : 'x-admin-key';
         headers[headerName] = Admin.key();
       }

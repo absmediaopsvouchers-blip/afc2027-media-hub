@@ -20,7 +20,7 @@ const path = require('path');
 const os = require('os');
 
 const store = require('./src/store');
-const { router, ADMIN_KEY, VOLUNTEER_KEY, EDITOR_KEY } = require('./src/routes');
+const { router, ADMIN_KEY, VOLUNTEER_KEY, EDITOR_KEY, BROADCAST_KEY } = require('./src/routes');
 const { eventTimezone, todayInTz } = require('./src/time');
 
 const PORT = process.env.PORT || 3000;
@@ -85,7 +85,7 @@ async function main() {
     if (origin && ALLOWED_ORIGINS.includes(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-admin-key, x-volunteer-key, x-editor-key, x-staff-token');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-admin-key, x-volunteer-key, x-editor-key, x-broadcast-key, x-staff-token');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
     }
     if (req.method === 'OPTIONS') return res.sendStatus(204);
@@ -180,6 +180,7 @@ function printBanner(port) {
   console.log(`  Admin key       : set ✓  (from ADMIN_KEY)`);
   console.log(`  Volunteer key   : set ✓  (from VOLUNTEER_KEY) — redeem only`);
   console.log(`  Editor key      : ${EDITOR_KEY ? 'set ✓  (from EDITOR_KEY) — News / Press / Transport only' : 'not set — editor role disabled'}`);
+  console.log(`  Broadcast key   : ${BROADCAST_KEY ? 'set ✓  (from BROADCAST_KEY) — HB/RTV voucher redemption only' : 'not set — broadcast-volunteer role disabled'}`);
   console.log(line);
   console.log('  On this computer:');
   console.log(`     Client app   ->  http://localhost:${port}`);

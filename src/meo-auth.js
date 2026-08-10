@@ -114,8 +114,38 @@ async function lookupClientByEmail(email) {
   return { found: false };
 }
 
+/**
+ * Look up an accredited client by their accreditation number (the MEO
+ * `clients/{id}` document id). Cheap point read used by the Media Hub to
+ * check the client's role at voucher redemption — used to scope the
+ * broadcasting-volunteer key to HB/RTV vouchers only.
+ * @returns {Promise<{found: true, accreditationNumber, name, role, agencyName}|{found: false}>}
+ */
+async function lookupClientByAccreditation(id) {
+  if (!configured || !db) return { found: false };
+  const acr = String(id || '').trim();
+  if (!acr) return { found: false };
+  let snap;
+  try {
+    snap = await db.collection('clients').doc(acr).get();
+  } catch (e) {
+    console.error('[meo-auth] accreditation lookup failed:', e.message);
+    throw e;
+  }
+  if (!snap.exists) return { found: false };
+  const data = snap.data() || {};
+  return {
+    found: true,
+    accreditationNumber: acr,
+    name: data.name || '',
+    role: data.role || '',
+    agencyName: data.agencyName || '',
+  };
+}
+
 module.exports = {
   get configured() { return configured; },
   get initError() { return initError; },
   lookupClientByEmail,
+  lookupClientByAccreditation,
 };
