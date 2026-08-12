@@ -699,6 +699,22 @@ async function addMatchday({ venueId, date, note }) {
   return row;
 }
 
+async function updateMatchday(id, updates) {
+  const rows = data.venueMatchdays || [];
+  const row = rows.find((r) => r.id === id);
+  if (!row) return null;
+  const next = { ...row };
+  if (updates && typeof updates.date === 'string') next.date = updates.date;
+  if (updates && typeof updates.note === 'string') next.note = updates.note.slice(0, 140);
+  if (next.date !== row.date) {
+    const clash = rows.find((r) => r.id !== id && r.venueId === next.venueId && r.date === next.date);
+    if (clash) { const err = new Error('A matchday already exists for that stadium on that date.'); err.code = 'DUPLICATE'; throw err; }
+  }
+  Object.assign(row, next);
+  persist();
+  return row;
+}
+
 async function deleteMatchday(id) {
   const before = (data.venueMatchdays || []).length;
   data.venueMatchdays = (data.venueMatchdays || []).filter((r) => r.id !== id);
@@ -810,5 +826,6 @@ module.exports = {
   listMatchdays,
   hasMatchday,
   addMatchday,
+  updateMatchday,
   deleteMatchday,
 };

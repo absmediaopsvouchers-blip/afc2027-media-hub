@@ -638,6 +638,23 @@ async function addMatchday({ venueId, date, note }) {
   ).lean();
   return strip(doc);
 }
+async function updateMatchday(id, updates) {
+  const set = {};
+  if (updates && typeof updates.date === 'string') set.date = updates.date;
+  if (updates && typeof updates.note === 'string') set.note = updates.note.slice(0, 140);
+  if (!Object.keys(set).length) {
+    const cur = await models.Matchday.findOne({ id }).lean();
+    return cur ? strip(cur) : null;
+  }
+  try {
+    const doc = await models.Matchday.findOneAndUpdate({ id }, { $set: set }, { new: true }).lean();
+    return doc ? strip(doc) : null;
+  } catch (e) {
+    if (e && e.code === 11000) { const err = new Error('A matchday already exists for that stadium on that date.'); err.code = 'DUPLICATE'; throw err; }
+    throw e;
+  }
+}
+
 async function deleteMatchday(id) {
   const r = await models.Matchday.deleteOne({ id });
   return r.deletedCount > 0;
@@ -722,5 +739,6 @@ module.exports = {
   listMatchdays,
   hasMatchday,
   addMatchday,
+  updateMatchday,
   deleteMatchday,
 };

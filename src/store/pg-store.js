@@ -1097,6 +1097,25 @@ async function addMatchday({ venueId, date, note }) {
   return toMatchday(rows[0]);
 }
 
+async function updateMatchday(id, updates) {
+  const sets = [];
+  const params = [];
+  if (updates && typeof updates.date === 'string') { params.push(updates.date); sets.push(`date = $${params.length}`); }
+  if (updates && typeof updates.note === 'string') { params.push(updates.note.slice(0, 140)); sets.push(`note = $${params.length}`); }
+  if (!sets.length) {
+    const { rows } = await q('SELECT * FROM venue_matchdays WHERE id = $1', [id]);
+    return rows[0] ? toMatchday(rows[0]) : null;
+  }
+  params.push(id);
+  try {
+    const { rows } = await q(`UPDATE venue_matchdays SET ${sets.join(', ')} WHERE id = $${params.length} RETURNING *`, params);
+    return rows[0] ? toMatchday(rows[0]) : null;
+  } catch (e) {
+    if (e && e.code === '23505') { const err = new Error('A matchday already exists for that stadium on that date.'); err.code = 'DUPLICATE'; throw err; }
+    throw e;
+  }
+}
+
 async function deleteMatchday(id) {
   const { rowCount } = await q('DELETE FROM venue_matchdays WHERE id = $1', [id]);
   return rowCount > 0;
@@ -1181,5 +1200,6 @@ module.exports = {
   listMatchdays,
   hasMatchday,
   addMatchday,
+  updateMatchday,
   deleteMatchday,
 };

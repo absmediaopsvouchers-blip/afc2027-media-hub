@@ -1114,22 +1114,80 @@ async function refreshMatchdays() {
     return;
   }
   const sorted = matchdays.slice().sort((a, b) => (a.date + a.venueId).localeCompare(b.date + b.venueId));
+  adminState._matchdays = sorted;
   list.innerHTML = `<div class="card table-card"><table class="table">
     <thead><tr><th>Date</th><th>Stadium</th><th>Note</th><th></th></tr></thead>
-    <tbody>${sorted.map((m) => `
-      <tr>
-        <td class="mono">${esc(m.date)}</td>
-        <td>${esc(m.venueName || m.venueId)}</td>
-        <td>${esc(m.note || '—')}</td>
-        <td class="row-actions"><button class="btn btn-ghost btn-sm" data-md-del="${esc(m.id)}">${ICONS.trash}<span>Remove</span></button></td>
-      </tr>`).join('')}</tbody></table></div>`;
+    <tbody>${sorted.map((m) => renderMatchdayRow(m, false)).join('')}</tbody></table></div>`;
 
-  list.querySelectorAll('[data-md-del]').forEach((b) => b.addEventListener('click', async () => {
+  bindMatchdayRowActions(list);
+}
+
+function renderMatchdayRow(m, editing) {
+  if (editing) {
+    return `<tr data-md-row="${esc(m.id)}" class="md-editing">
+      <td><input class="input" type="date" data-md-edit-date value="${esc(m.date)}"></td>
+      <td>${esc(m.venueName || m.venueId)}</td>
+      <td><input class="input" data-md-edit-note maxlength="140" value="${esc(m.note || '')}" placeholder="e.g. Group C — SA vs UZB (18:00)"></td>
+      <td class="row-actions">
+        <button class="btn btn-primary btn-sm" data-md-save="${esc(m.id)}">${ICONS.check}<span>Save</span></button>
+        <button class="btn btn-ghost btn-sm" data-md-cancel="${esc(m.id)}">Cancel</button>
+      </td>
+    </tr>`;
+  }
+  return `<tr data-md-row="${esc(m.id)}">
+    <td class="mono">${esc(m.date)}</td>
+    <td>${esc(m.venueName || m.venueId)}</td>
+    <td>${esc(m.note || '—')}</td>
+    <td class="row-actions">
+      <button class="btn btn-ghost btn-sm" data-md-edit="${esc(m.id)}">${ICONS.edit}<span>Edit</span></button>
+      <button class="btn btn-ghost btn-sm" data-md-del="${esc(m.id)}">${ICONS.trash}<span>Remove</span></button>
+    </td>
+  </tr>`;
+}
+
+function bindMatchdayRowActions(root) {
+  root.querySelectorAll('[data-md-del]').forEach((b) => b.addEventListener('click', async () => {
     if (!confirm('Remove this matchday? Media Café voucher generation at that stadium will be blocked on that date.')) return;
     try { await API.del('/admin/matchdays/' + encodeURIComponent(b.dataset.mdDel), true); toast('Matchday removed.', 'success'); refreshMatchdays(); }
     catch (e) { toast(e.message || 'Delete failed.', 'error'); }
   }));
+  root.querySelectorAll('[data-md-edit]').forEach((b) => b.addEventListener('click', () => {
+    const id = b.dataset.mdEdit;
+    const m = (adminState._matchdays || []).find((r) => r.id === id);
+    if (!m) return;
+    const tr = root.querySelector(`[data-md-row="${cssq(id)}"]`);
+    if (!tr) return;
+    tr.outerHTML = renderMatchdayRow(m, true);
+    bindMatchdayRowActions(root);
+    const dateInput = root.querySelector(`[data-md-row="${cssq(id)}"] [data-md-edit-date]`);
+    if (dateInput) dateInput.focus();
+  }));
+  root.querySelectorAll('[data-md-cancel]').forEach((b) => b.addEventListener('click', () => {
+    const id = b.dataset.mdCancel;
+    const m = (adminState._matchdays || []).find((r) => r.id === id);
+    if (!m) return;
+    const tr = root.querySelector(`[data-md-row="${cssq(id)}"]`);
+    if (!tr) return;
+    tr.outerHTML = renderMatchdayRow(m, false);
+    bindMatchdayRowActions(root);
+  }));
+  root.querySelectorAll('[data-md-save]').forEach((b) => b.addEventListener('click', async () => {
+    const id = b.dataset.mdSave;
+    const tr = root.querySelector(`[data-md-row="${cssq(id)}"]`);
+    if (!tr) return;
+    const date = tr.querySelector('[data-md-edit-date]').value.trim();
+    const note = tr.querySelector('[data-md-edit-note]').value.trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { toast('Pick a valid date.', 'error'); return; }
+    b.disabled = true;
+    try {
+      await API.put('/admin/matchdays/' + encodeURIComponent(id), { date, note }, true);
+      toast('Matchday updated.', 'success');
+      refreshMatchdays();
+    } catch (e) { b.disabled = false; toast(e.message || 'Update failed.', 'error'); }
+  }));
 }
+
+function cssq(s) { return String(s).replace(/["\\]/g, '\\$&'); }
 
 async function addMatchday() {
   const venueId = val('md-venue');

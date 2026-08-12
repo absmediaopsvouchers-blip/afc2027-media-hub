@@ -1254,6 +1254,32 @@ router.post('/admin/matchdays', requireAdmin, wrap(async (req, res) => {
   res.status(201).json({ ...row, venueName: venue.name });
 }));
 
+router.put('/admin/matchdays/:id', requireAdmin, wrap(async (req, res) => {
+  const existing = (await store.listMatchdays()).find((m) => m.id === req.params.id);
+  if (!existing) return res.status(404).json({ error: 'Matchday not found.' });
+  const updates = {};
+  if (req.body.date !== undefined) {
+    const date = String(req.body.date || '').trim();
+    if (!DATE_RE.test(date)) return res.status(400).json({ error: 'Provide date as YYYY-MM-DD.' });
+    updates.date = date;
+  }
+  if (req.body.note !== undefined) updates.note = String(req.body.note || '').slice(0, 140);
+  if (!Object.keys(updates).length) return res.status(400).json({ error: 'Nothing to update.' });
+  let row;
+  try { row = await store.updateMatchday(req.params.id, updates); }
+  catch (e) {
+    if (e && e.code === 'DUPLICATE') return res.status(409).json({ error: e.message });
+    throw e;
+  }
+  if (!row) return res.status(404).json({ error: 'Matchday not found.' });
+  const venue = await store.getLocation(row.venueId);
+  const bits = [];
+  if (updates.date && updates.date !== existing.date) bits.push(`date ${existing.date} → ${updates.date}`);
+  if (updates.note !== undefined && updates.note !== (existing.note || '')) bits.push(`note updated`);
+  await logAudit('matchday-updated', `${(venue && venue.name) || row.venueId} · ${bits.join('; ') || 'no-op'}`, req.body.admin);
+  res.json({ ...row, venueName: venue ? venue.name : row.venueId });
+}));
+
 router.delete('/admin/matchdays/:id', requireAdmin, wrap(async (req, res) => {
   const ok = await store.deleteMatchday(req.params.id);
   if (!ok) return res.status(404).json({ error: 'Matchday not found.' });
