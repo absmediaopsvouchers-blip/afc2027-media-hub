@@ -1687,8 +1687,14 @@ async function renderTransportMgr() {
 }
 
 async function loadTransport() {
-  try { adminState.transport = await API.get('/transport'); }
-  catch (e) { const el = document.getElementById('tr-list'); if (el) el.innerHTML = errorHtml(e.message); return; }
+  try {
+    const [routes, venues] = await Promise.all([
+      API.get('/transport'),
+      API.get('/locations'),
+    ]);
+    adminState.transport = routes;
+    adminState.venues = venues;
+  } catch (e) { const el = document.getElementById('tr-list'); if (el) el.innerHTML = errorHtml(e.message); return; }
   renderTransportList();
 }
 
@@ -1731,8 +1737,8 @@ function openTransportEditor(item) {
           <input class="input" id="tr-freq" value="${esc(it.frequency)}" placeholder="e.g. Every 20 min"></div>
       </div>
       <div class="row2">
-        <div class="field"><label>From</label><input class="input" id="tr-from" value="${esc(it.from)}" placeholder="Main Media Centre"></div>
-        <div class="field"><label>To (destination)</label><input class="input" id="tr-to" value="${esc(it.to)}" placeholder="e.g. King Fahd International Stadium"></div>
+        <div class="field"><label>From</label>${venuePickerHtml('tr-from', it.from)}</div>
+        <div class="field"><label>To (destination)</label>${venuePickerHtml('tr-to', it.to)}</div>
       </div>
       <div class="row2">
         <div class="field"><label>First departure</label><input class="input" id="tr-first" value="${esc(it.firstDeparture)}" placeholder="08:00"></div>
@@ -1755,15 +1761,60 @@ function openTransportEditor(item) {
   ed.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   document.getElementById('tr-cancel').addEventListener('click', () => { ed.innerHTML = ''; });
   document.getElementById('tr-save').addEventListener('click', () => saveTransport(item ? item.id : null));
-  document.getElementById('tr-to').focus();
+  bindVenuePicker('tr-from');
+  bindVenuePicker('tr-to');
+  const toSel = document.getElementById('tr-to');
+  if (toSel) toSel.focus();
+}
+
+function venuePickerHtml(id, current) {
+  const venues = adminState.venues || [];
+  const groups = { MMC: [], Stadium: [], Training: [] };
+  for (const v of venues) if (groups[v.type]) groups[v.type].push(v);
+  const groupLabels = { MMC: 'Media Centres', Stadium: 'Stadiums', Training: 'Training sites' };
+  const cur = String(current || '');
+  const knownNames = new Set(venues.map((v) => v.name));
+  const isCustom = cur && !knownNames.has(cur);
+  const optGroups = Object.keys(groups)
+    .filter((t) => groups[t].length)
+    .map((t) => `<optgroup label="${esc(groupLabels[t] || t)}">${groups[t].map((v) =>
+      `<option value="${esc(v.name)}" ${!isCustom && v.name === cur ? 'selected' : ''}>${esc(v.name)}</option>`
+    ).join('')}</optgroup>`).join('');
+  const customOpt = `<option value="__custom__" ${isCustom || !cur ? '' : ''} ${isCustom ? 'selected' : ''}>— Custom text —</option>`;
+  const placeholder = cur ? '' : '<option value="" disabled selected>Choose a venue…</option>';
+  return `
+    <select class="select" id="${id}" data-venue-picker>${placeholder}${optGroups}${customOpt}</select>
+    <input class="input" id="${id}-custom" style="margin-top:6px;${isCustom ? '' : 'display:none'}" value="${esc(isCustom ? cur : '')}" placeholder="Enter a custom location">`;
+}
+
+function bindVenuePicker(id) {
+  const sel = document.getElementById(id);
+  const custom = document.getElementById(id + '-custom');
+  if (!sel || !custom) return;
+  sel.addEventListener('change', () => {
+    if (sel.value === '__custom__') {
+      custom.style.display = '';
+      custom.focus();
+    } else {
+      custom.style.display = 'none';
+      custom.value = '';
+    }
+  });
+}
+
+function readVenuePicker(id) {
+  const sel = document.getElementById(id);
+  if (!sel) return '';
+  if (sel.value === '__custom__') return (document.getElementById(id + '-custom').value || '').trim();
+  return sel.value === '' ? '' : sel.value;
 }
 
 async function saveTransport(id) {
   const payload = {
     route: val('tr-route').trim(),
     type: val('tr-type'),
-    from: val('tr-from').trim(),
-    to: val('tr-to').trim(),
+    from: readVenuePicker('tr-from'),
+    to: readVenuePicker('tr-to'),
     frequency: val('tr-freq').trim(),
     firstDeparture: val('tr-first').trim(),
     lastDeparture: val('tr-last').trim(),
