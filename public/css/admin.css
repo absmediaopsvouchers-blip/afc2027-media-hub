@@ -33,6 +33,35 @@
 .admin-tabs button:hover { color: var(--ink); }
 .admin-tabs button.active { background: var(--accent); color: #fff; }
 
+/* ---- grouped section nav (admin) ------------------------------------------ */
+.admin-nav {
+  display: flex; flex-direction: column; gap: 12px;
+  margin-bottom: 22px;
+}
+.admin-nav-group { display: flex; flex-direction: column; gap: 6px; }
+.admin-nav-group .admin-tabs { margin-bottom: 0; }
+.admin-nav-h {
+  font-size: .7rem; font-weight: 700; letter-spacing: .08em;
+  text-transform: uppercase; color: var(--faint); padding-left: 4px;
+}
+
+.editor-notice {
+  display: flex; align-items: flex-start; gap: 10px;
+  background: linear-gradient(135deg, rgba(19, 138, 74, .08), rgba(19, 138, 74, .02));
+  color: #0f5f3a; border: 1px solid rgba(19, 138, 74, .28);
+  border-radius: var(--r-sm); padding: 12px 14px; margin: 0 0 18px; font-size: .88rem;
+}
+.editor-notice svg { width: 18px; height: 18px; flex: none; margin-top: 1px; }
+.editor-notice strong { color: #094c2c; }
+
+.venue-code-pill {
+  display: inline-flex; align-items: center;
+  padding: 2px 8px; border-radius: 6px;
+  font-size: .74rem; font-weight: 700; letter-spacing: .04em;
+  color: var(--ink); background: var(--surface-2, #eef1f5);
+  border: 1px solid var(--line);
+}
+
 .admin-head {
   display: flex; align-items: center; justify-content: space-between;
   gap: 12px; margin-bottom: 16px; flex-wrap: wrap;

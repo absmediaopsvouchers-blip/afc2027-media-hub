@@ -14,7 +14,7 @@
  * indexed field, so documents map 1:1 to the shape used by the other backends.
  */
 
-const { getSeedData, ASIAN_CUP_2027_STADIUMS, matchdaysForVenueName, codeForVenueName } = require('../seed');
+const { getSeedData, ASIAN_CUP_2027_STADIUMS, matchdaysForVenueName } = require('../seed');
 
 const backend = 'mongodb';
 let mongoose = null;
@@ -43,7 +43,7 @@ async function init() {
   const opts = { versionKey: false };
 
   const Meta = model('Meta', new Schema({ key: { type: String, unique: true }, event: String, city: String, subtitle: String }, opts));
-  const Location = model('Location', new Schema({ id: { type: String, unique: true }, name: String, type: String, zone: String, window: String, code: String }, opts));
+  const Location = model('Location', new Schema({ id: { type: String, unique: true }, name: String, type: String, zone: String, window: String, code: String, caterers: { type: Array, default: [] }, languages: { type: Array, default: [] }, active: { type: Boolean, default: true } }, opts));
   const User = model('User', new Schema({ email: { type: String, unique: true }, accreditationNumber: String, createdAt: String }, opts));
 
   const voucherSchema = new Schema({
@@ -66,7 +66,7 @@ async function init() {
   const Press = model('Press', new Schema({ id: { type: String, unique: true }, date: String, time: String, team: String, room: String, status: String, note: String, languages: { type: Array, default: [] }, translations: { type: Object, default: {} } }, opts));
   const Transport = model('Transport', new Schema({ id: { type: String, unique: true }, route: String, type: String, from: String, to: String, frequency: String, firstDeparture: String, lastDeparture: String, duration: String, notes: String, translations: { type: Object, default: {} } }, opts));
   const Category = model('Category', new Schema({ id: { type: String, unique: true }, name: String, color: String }, opts));
-  const Team = model('Team', new Schema({ id: { type: String, unique: true }, name: String }, opts));
+  const Team = model('Team', new Schema({ id: { type: String, unique: true }, name: String, code: { type: String, default: '' } }, opts));
   const Room = model('Room', new Schema({ id: { type: String, unique: true }, name: String }, opts));
   const Settings = model('Settings', new Schema({ key: { type: String, unique: true }, data: { type: Object, default: {} } }, opts));
   const Tab = model('Tab', new Schema({ id: { type: String, unique: true }, title: String, route: String, content_type: String, content: String, order: Number, permissions: String, iconName: { type: String, default: '' } }, opts));
@@ -147,31 +147,23 @@ async function seedAsianCupDefaults() {
   for (const s of ASIAN_CUP_2027_STADIUMS) {
     if (existingIds.has(s.id)) continue;
     if (stadiumNames.some((n) => s.keywords.some((k) => n.includes(k)))) continue;
-    await models.Location.create({ id: s.id, name: s.name, type: 'Stadium', zone: `${s.city} — Stadium`, window: 'Match windows', code: s.code });
+    await models.Location.create({ id: s.id, name: s.name, type: 'Stadium', zone: `${s.city} — Stadium`, window: 'Match windows' });
   }
 
-  // Backfill missing 3-letter code on any location we can resolve by name.
-  // First match wins — subsequent keyword collisions are ignored so we never
-  // silently assign the same code to two venues.
-  const already = await models.Location.find({ code: { $regex: /^[A-Z]{3}$/ } }).lean();
-  const usedCodes = new Set(already.map((r) => String(r.code || '').toUpperCase()));
-  const needCodes = await models.Location.find({ $or: [{ code: { $exists: false } }, { code: '' }, { code: null }] }).lean();
-  for (const loc of needCodes) {
-    const code = codeForVenueName(loc.name);
-    if (!code || usedCodes.has(code)) continue;
-    await models.Location.updateOne({ id: loc.id }, { $set: { code } });
-    usedCodes.add(code);
-  }
-
+  // Reconcile AFC Asian Cup 2027 matchdays against the canonical poster source
+  // of truth: drop AFC-tagged rows no longer in the schedule and add missing
+  // ones. Admin-added rows carry a different note and are left untouched.
+  const CANON_NOTE = 'AFC Asian Cup 2027';
   const stadiums = await models.Location.find({ type: 'Stadium' }).lean();
   for (const loc of stadiums) {
     const dates = matchdaysForVenueName(loc.name);
+    await models.Matchday.deleteMany({ venueId: loc.id, note: CANON_NOTE, date: { $nin: dates } });
     for (const date of dates) {
       const id = 'MD-' + Math.random().toString(36).slice(2, 8).toUpperCase();
       try {
         await models.Matchday.updateOne(
           { venueId: loc.id, date },
-          { $setOnInsert: { id, venueId: loc.id, date, note: 'AFC Asian Cup 2027', createdAt: new Date().toISOString() } },
+          { $setOnInsert: { id, venueId: loc.id, date, note: CANON_NOTE, createdAt: new Date().toISOString() } },
           { upsert: true }
         );
       } catch (e) { /* duplicate under race — safe to skip */ }
@@ -242,7 +234,7 @@ async function createLocation(loc) {
 }
 
 async function updateLocation(id, fields) {
-  const allowed = pick(fields, ['name', 'type', 'zone', 'window', 'code']);
+  const allowed = pick(fields, ['name', 'type', 'zone', 'window', 'code', 'caterers', 'languages', 'active']);
   return strip(await models.Location.findOneAndUpdate({ id }, { $set: allowed }, { new: true }).lean());
 }
 
@@ -415,7 +407,7 @@ async function createTeam(item) {
   return item;
 }
 async function updateTeam(id, fields) {
-  return strip(await models.Team.findOneAndUpdate({ id }, { $set: pick(fields, ['name']) }, { new: true }).lean());
+  return strip(await models.Team.findOneAndUpdate({ id }, { $set: pick(fields, ['name', 'code']) }, { new: true }).lean());
 }
 async function deleteTeam(id) {
   const r = await models.Team.deleteOne({ id });

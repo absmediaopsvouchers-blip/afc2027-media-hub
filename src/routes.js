@@ -1584,6 +1584,36 @@ router.get('/admin/export.xlsx', requireAdmin, wrap(async (req, res) => {
 
 // ---- Venue Manager (CMS) ----------------------------------------------------
 
+const VENUE_CODE_RE = /^[A-Z0-9]{2,5}$/;
+
+// Normalise the optional extended fields (code, caterers[], languages[],
+// active). Returns { ok, fields } — invalid values become a 400.
+function sanitizeVenueExtras(body) {
+  const out = {};
+  if (body.code !== undefined) {
+    const c = String(body.code || '').trim().toUpperCase();
+    if (c === '' || VENUE_CODE_RE.test(c)) out.code = c;
+    else return { ok: false, error: 'Venue code must be 2–5 uppercase letters or digits.' };
+  }
+  if (body.caterers !== undefined) {
+    let arr = body.caterers;
+    if (typeof arr === 'string') arr = arr.split(',');
+    if (!Array.isArray(arr)) return { ok: false, error: 'Caterers must be a list.' };
+    const clean = [];
+    for (const v of arr) {
+      const s = String(v || '').trim();
+      if (s && !clean.includes(s)) clean.push(s.slice(0, 80));
+      if (clean.length >= 6) break;
+    }
+    out.caterers = clean;
+  }
+  if (body.languages !== undefined) {
+    out.languages = sanitizeLangCodes(body.languages);
+  }
+  if (body.active !== undefined) out.active = !!body.active;
+  return { ok: true, fields: out };
+}
+
 router.post('/locations', requireAdmin, wrap(async (req, res) => {
   const name = String(req.body.name || '').trim();
   const type = String(req.body.type || '').trim();
@@ -1591,12 +1621,19 @@ router.post('/locations', requireAdmin, wrap(async (req, res) => {
   if (!LOCATION_TYPES.includes(type)) {
     return res.status(400).json({ error: 'Type must be one of: MMC, Stadium, Training.' });
   }
+  const extras = sanitizeVenueExtras(req.body);
+  if (!extras.ok) return res.status(400).json({ error: extras.error });
   const loc = {
     id: uid(VENUE_PREFIX[type] || 'VEN'),
     name,
     type,
     zone: String(req.body.zone || '').trim(),
     window: String(req.body.window || '').trim(),
+    code: '',
+    caterers: [],
+    languages: [],
+    active: true,
+    ...extras.fields,
   };
   await store.createLocation(loc);
   res.status(201).json(loc);
@@ -1614,6 +1651,9 @@ router.put('/locations/:id', requireAdmin, wrap(async (req, res) => {
     }
     fields.type = type;
   }
+  const extras = sanitizeVenueExtras(req.body);
+  if (!extras.ok) return res.status(400).json({ error: extras.error });
+  Object.assign(fields, extras.fields);
   const updated = await store.updateLocation(req.params.id, fields);
   if (!updated) return res.status(404).json({ error: 'Venue not found.' });
   res.json(updated);
@@ -1706,10 +1746,16 @@ router.get('/teams', wrap(async (req, res) => {
   res.json(await store.listTeams());
 }));
 
+const TEAM_CODE_RE = /^[A-Z0-9]{2,4}$/;
+
 router.post('/teams', requireAdmin, wrap(async (req, res) => {
   const name = String(req.body.name || '').trim();
   if (!name) return res.status(400).json({ error: 'Please enter a team name.' });
-  const item = { id: uid('TEAM'), name };
+  const code = String(req.body.code || '').trim().toUpperCase();
+  if (code && !TEAM_CODE_RE.test(code)) {
+    return res.status(400).json({ error: 'Team code must be 2–4 uppercase letters or digits.' });
+  }
+  const item = { id: uid('TEAM'), name, code };
   await store.createTeam(item);
   res.status(201).json(item);
 }));
@@ -1717,6 +1763,13 @@ router.post('/teams', requireAdmin, wrap(async (req, res) => {
 router.put('/teams/:id', requireAdmin, wrap(async (req, res) => {
   const fields = {};
   if (req.body.name !== undefined) fields.name = String(req.body.name).trim();
+  if (req.body.code !== undefined) {
+    const code = String(req.body.code || '').trim().toUpperCase();
+    if (code && !TEAM_CODE_RE.test(code)) {
+      return res.status(400).json({ error: 'Team code must be 2–4 uppercase letters or digits.' });
+    }
+    fields.code = code;
+  }
   const updated = await store.updateTeam(req.params.id, fields);
   if (!updated) return res.status(404).json({ error: 'Team not found.' });
   res.json(updated);

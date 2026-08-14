@@ -22,50 +22,41 @@ const { todayInTz } = require('./time');
 // stadium against whatever it happens to be called in an existing database:
 // e.g. legacy prod stores King Fahd Sports City as "King Fahd International
 // Stadium", so we match on "king fahd" and copy the matchdays over anyway.
+// Match dates transcribed from the official AFC Asian Cup 2027 match schedule
+// poster (`07 January – 05 February 2027`). Each stadium's `dates` list is
+// every calendar day the poster shows a match — group stage AND knockout —
+// scheduled at that venue. Names use the poster spelling exactly.
+//
+// `keywords` is the lowercased substring set used by the boot seeder to
+// reconcile a canonical stadium against however it happens to be spelled in
+// an existing database (so a legacy "King Fahd International Stadium" still
+// matches the canonical King Fahd Sports City).
 const ASIAN_CUP_2027_STADIUMS = [
-  { id: 'STD-KFSC', code: 'KFS', name: 'King Fahd Sports City Stadium', city: 'Riyadh',
+  { id: 'STD-KFSC', name: 'King Fahd Sports City Stadium', city: 'Riyadh',
     keywords: ['king fahd'],
-    dates: ['2027-01-07', '2027-01-09', '2027-01-15', '2027-01-18'] },
-  { id: 'STD-KSU',  code: 'KSU', name: 'King Saud University Stadium',  city: 'Riyadh',
+    dates: ['2027-01-07', '2027-01-09', '2027-01-12', '2027-01-15', '2027-01-18', '2027-01-22', '2027-02-05'] },
+  { id: 'STD-KSU',  name: 'King Saud University Stadium',  city: 'Riyadh',
     keywords: ['king saud'],
-    dates: ['2027-01-08', '2027-01-10', '2027-01-14', '2027-01-20'] },
-  { id: 'STD-KA',   code: 'KGA', name: 'Kingdom Arena',                 city: 'Riyadh',
+    dates: ['2027-01-08', '2027-01-10', '2027-01-13', '2027-01-16', '2027-01-19', '2027-01-23'] },
+  { id: 'STD-KA',   name: 'Kingdom Arena',                 city: 'Riyadh',
     keywords: ['kingdom arena'],
-    dates: ['2027-01-09', '2027-01-13', '2027-01-15', '2027-01-22'] },
-  { id: 'STD-IMU',  code: 'IMU', name: 'Imam Mohammed University Stadium', city: 'Riyadh',
-    keywords: ['imam mohammed', 'imam mohammad'],
-    dates: ['2027-01-08', '2027-01-11', '2027-01-14', '2027-01-18', '2027-01-20'] },
-  { id: 'STD-SHB',  code: 'ALS', name: 'Al-Shabab Stadium',             city: 'Riyadh',
+    dates: ['2027-01-09', '2027-01-11', '2027-01-14', '2027-01-16', '2027-01-25', '2027-02-02'] },
+  { id: 'STD-IMU',  name: 'Imam Mohammed Bin Saud University Stadium', city: 'Riyadh',
+    keywords: ['imam mohammed', 'imam mohammad', 'bin saud university'],
+    dates: ['2027-01-08', '2027-01-11', '2027-01-14', '2027-01-17', '2027-01-20', '2027-01-24'] },
+  { id: 'STD-SHB',  name: 'Al Shabab Stadium',             city: 'Riyadh',
     keywords: ['al-shabab stadium', 'al shabab stadium'],
-    dates: ['2027-01-10', '2027-01-13', '2027-01-16', '2027-01-19', '2027-01-23', '2027-01-31'] },
-  { id: 'STD-KASC', code: 'KAJ', name: 'King Abdullah Sports City Stadium', city: 'Jeddah',
+    dates: ['2027-01-09', '2027-01-12', '2027-01-15', '2027-01-18', '2027-01-22'] },
+  { id: 'STD-KASC', name: 'King Abdullah Sports City Stadium', city: 'Jeddah',
     keywords: ['king abdullah'],
-    dates: ['2027-01-09', '2027-01-10', '2027-01-12', '2027-01-17', '2027-01-20'] },
-  { id: 'STD-PAF',  code: 'PAF', name: 'Prince Abdullah Al-Faisal Sports City Stadium', city: 'Jeddah',
+    dates: ['2027-01-08', '2027-01-10', '2027-01-12', '2027-01-16', '2027-01-20', '2027-01-24', '2027-01-29', '2027-02-01'] },
+  { id: 'STD-PAF',  name: 'Prince Abdullah Al Faisal Sports City Stadium', city: 'Jeddah',
     keywords: ['prince abdullah', 'al-faisal', 'al faisal'],
-    dates: ['2027-01-11', '2027-01-12', '2027-01-14', '2027-01-16', '2027-01-20'] },
-  { id: 'STD-ARM',  code: 'ARM', name: 'Aramco Stadium',                city: 'Khobar',
+    dates: ['2027-01-11', '2027-01-13', '2027-01-16', '2027-01-19', '2027-01-23'] },
+  { id: 'STD-ARM',  name: 'Aramco Stadium',                city: 'Al Khobar',
     keywords: ['aramco'],
-    dates: ['2027-01-09', '2027-01-12', '2027-01-16', '2027-01-19', '2027-01-24'] },
+    dates: ['2027-01-09', '2027-01-13', '2027-01-16', '2027-01-19', '2027-01-24', '2027-01-28'] },
 ];
-
-// Non-competition venues (MMC + training) also carry a stable 3-letter code so
-// staff/UI badges are uniform across all venue types. Order does not matter.
-const NON_COMPETITION_VENUES = [
-  { code: 'MMC', keywords: ['main media centre', 'media centre'] },
-  { code: 'PFC', keywords: ['prince faisal', 'bin fahd complex'] },
-  { code: 'SCT', keywords: ['al-shabab club training', 'shabab club training'] },
-];
-
-/** Look up the canonical 3-letter code for a venue by name (case-insensitive
- *  substring match against both stadium and non-competition keyword tables).
- *  Returns '' when nothing matches. */
-function codeForVenueName(name) {
-  const n = String(name || '').toLowerCase();
-  for (const s of ASIAN_CUP_2027_STADIUMS) if (s.keywords.some((k) => n.includes(k))) return s.code;
-  for (const v of NON_COMPETITION_VENUES) if (v.keywords.some((k) => n.includes(k))) return v.code;
-  return '';
-}
 
 /** Return the seeded matchday date list for a stadium, matched by keyword on
  *  its name (case-insensitive substring). '' → returns [] rather than throwing. */
@@ -215,12 +206,12 @@ function getSeedData() {
     // start with all eight; existing databases keep whatever ids they were
     // provisioned with and are enriched on boot by the idempotent seeder.
     locations: [
-      { id: 'MMC-01', code: 'MMC', name: 'Main Media Centre', type: 'MMC', zone: 'Riyadh — Central', window: '08:00 – 23:00' },
+      { id: 'MMC-01', name: 'Main Media Centre', type: 'MMC', zone: 'Riyadh — Central', window: '08:00 – 23:00' },
       ...ASIAN_CUP_2027_STADIUMS.map((s) => ({
-        id: s.id, code: s.code, name: s.name, type: 'Stadium', zone: `${s.city} — Stadium`, window: 'Match windows',
+        id: s.id, name: s.name, type: 'Stadium', zone: `${s.city} — Stadium`, window: 'Match windows',
       })),
-      { id: 'TRN-01', code: 'PFC', name: 'Prince Faisal bin Fahd Complex', type: 'Training', zone: 'Riyadh — Central', window: '09:00 – 20:00' },
-      { id: 'TRN-02', code: 'SCT', name: 'Al-Shabab Club Training Field', type: 'Training', zone: 'Riyadh — East', window: '09:00 – 19:00' },
+      { id: 'TRN-01', name: 'Prince Faisal bin Fahd Complex', type: 'Training', zone: 'Riyadh — Central', window: '09:00 – 20:00' },
+      { id: 'TRN-02', name: 'Al-Shabab Club Training Field', type: 'Training', zone: 'Riyadh — East', window: '09:00 – 19:00' },
     ],
 
     // Press conference schedule (Tab 2 / Admin CMS).
@@ -297,4 +288,4 @@ function getSeedData() {
   };
 }
 
-module.exports = { getSeedData, ASIAN_CUP_2027_STADIUMS, matchdaysForVenueName, codeForVenueName };
+module.exports = { getSeedData, ASIAN_CUP_2027_STADIUMS, matchdaysForVenueName };

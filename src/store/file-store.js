@@ -16,7 +16,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { getSeedData, ASIAN_CUP_2027_STADIUMS, matchdaysForVenueName, codeForVenueName } = require('../seed');
+const { getSeedData, ASIAN_CUP_2027_STADIUMS, matchdaysForVenueName } = require('../seed');
 
 // Override the data file with the DATA_FILE env var (handy for running a second
 // isolated instance, e.g. tests, without touching the live data.json).
@@ -89,37 +89,40 @@ function backfillAsianCupDefaults() {
     }
   }
 
-  // 2) Backfill the 3-letter venue code for any location missing one.
-  //    Uniqueness is enforced here so a fuzzy keyword collision between two
-  //    similarly-named venues doesn't silently create duplicate codes — the
-  //    first match wins, the rest stay empty for an admin to set.
-  const usedCodes = new Set(
-    data.locations.filter((l) => l.code && /^[A-Z]{3}$/.test(l.code)).map((l) => l.code.toUpperCase())
-  );
-  for (const loc of data.locations) {
-    if (loc.code && /^[A-Z]{3}$/.test(loc.code)) continue;
-    const code = codeForVenueName(loc.name);
-    if (!code || usedCodes.has(code)) continue;
-    loc.code = code;
-    usedCodes.add(code);
-    changed = true;
-  }
-
-  // 3) For every Stadium in the current locations, look up its matchday dates
-  //    via keyword match and insert any that aren't already there.
+  // 2) Reconcile AFC Asian Cup 2027 matchdays. For every Stadium in the current
+  //    locations, look up the canonical date set (poster source of truth) via
+  //    keyword match and add any missing rows. AFC-tagged rows whose dates are
+  //    no longer in the canonical set are removed so a schedule correction
+  //    propagates on the next boot. Admin-added rows with custom notes are
+  //    preserved untouched.
+  const CANON_NOTE = 'AFC Asian Cup 2027';
   const seen = new Set((data.venueMatchdays || []).map((m) => `${m.venueId}::${m.date}`));
+  const canonicalByVenue = new Map();
   for (const loc of data.locations) {
     if (loc.type !== 'Stadium') continue;
-    const dates = matchdaysForVenueName(loc.name);
+    canonicalByVenue.set(loc.id, new Set(matchdaysForVenueName(loc.name)));
+  }
+  // Remove stale AFC-tagged rows no longer in the canonical set.
+  const kept = [];
+  for (const m of data.venueMatchdays) {
+    const canon = canonicalByVenue.get(m.venueId);
+    const isAfcTagged = String(m.note || '') === CANON_NOTE;
+    if (canon && isAfcTagged && !canon.has(m.date)) { changed = true; continue; }
+    kept.push(m);
+  }
+  data.venueMatchdays = kept;
+  // Insert any canonical matchday that isn't already there.
+  const seenAfter = new Set(kept.map((m) => `${m.venueId}::${m.date}`));
+  for (const [venueId, dates] of canonicalByVenue) {
     for (const date of dates) {
-      const key = `${loc.id}::${date}`;
-      if (seen.has(key)) continue;
+      const key = `${venueId}::${date}`;
+      if (seenAfter.has(key)) continue;
       data.venueMatchdays.push({
         id: 'MD-' + Math.random().toString(36).slice(2, 8).toUpperCase(),
-        venueId: loc.id, date, note: 'AFC Asian Cup 2027',
+        venueId, date, note: CANON_NOTE,
         createdAt: new Date().toISOString(),
       });
-      seen.add(key);
+      seenAfter.add(key);
       changed = true;
     }
   }

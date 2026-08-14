@@ -10,22 +10,32 @@
    Protected by a shared admin key (sent as the x-admin-key header).
    ========================================================================== */
 
+// Tabs are grouped into four operational sections so the dashboard stays
+// legible as new managers are added. `group` drives the section header in the
+// nav; `id` still maps 1:1 to a render function in renderPanel().
+const ADMIN_GROUPS = [
+  { id: 'master',  label: 'Master Data & Venues' },
+  { id: 'catering', label: 'Catering & Vouchers' },
+  { id: 'content', label: 'Content & Schedule' },
+  { id: 'access',  label: 'User Access & Roles' },
+  { id: 'system',  label: 'System' },
+];
 const ADMIN_TABS = [
-  { id: 'overview', label: 'Overview' },
-  { id: 'redeem', label: 'Redeemer' },
-  { id: 'quotas', label: 'Quotas' },
-  { id: 'matchdays', label: 'Matchdays' },
-  { id: 'venues', label: 'Venues' },
-  { id: 'staff', label: 'Staff' },
-  { id: 'news', label: 'News' },
-  { id: 'categories', label: 'Categories' },
-  { id: 'teams', label: 'Teams' },
-  { id: 'rooms', label: 'PC Rooms' },
-  { id: 'press', label: 'Press' },
-  { id: 'transport', label: 'Transport' },
-  { id: 'apptabs', label: 'App Tabs' },
-  { id: 'design', label: 'Design' },
-  { id: 'reset', label: 'Reset' },
+  { id: 'overview',  label: 'Overview',    group: 'catering' },
+  { id: 'redeem',    label: 'Redeemer',    group: 'catering' },
+  { id: 'quotas',    label: 'Quotas',      group: 'catering' },
+  { id: 'venues',    label: 'Venues & Stadiums', group: 'master' },
+  { id: 'matchdays', label: 'Matchdays',   group: 'master' },
+  { id: 'teams',     label: 'Teams',       group: 'master' },
+  { id: 'rooms',     label: 'PC Rooms',    group: 'master' },
+  { id: 'categories', label: 'Categories', group: 'master' },
+  { id: 'news',      label: 'News',        group: 'content' },
+  { id: 'press',     label: 'Press',       group: 'content' },
+  { id: 'transport', label: 'Transport',   group: 'content' },
+  { id: 'staff',     label: 'Staff Accounts', group: 'access' },
+  { id: 'apptabs',   label: 'App Tabs',    group: 'system' },
+  { id: 'design',    label: 'Design',      group: 'system' },
+  { id: 'reset',     label: 'Reset',       group: 'system' },
 ];
 const STAFF_ROLES = [
   { v: 'volunteer', label: 'Volunteer' },
@@ -283,11 +293,34 @@ function showDashboard() {
   else if (Admin.isEditor() && !EDITOR_TAB_IDS.includes(adminState.tab)) adminState.tab = 'news';
   renderRoleBadge();
   const tabs = visibleTabs();
-  view().innerHTML = `
-    <div class="admin-tabs" id="admin-tabs">
-      ${tabs.map((t) => `<button data-atab="${t.id}" class="${t.id === adminState.tab ? 'active' : ''}">${t.label}</button>`).join('')}
-    </div>
-    <div id="panel"></div>`;
+  // Full admins get the grouped section nav; scoped roles (staff / volunteer /
+  // editor) only see a couple of tabs so the flat pill row stays cleaner.
+  const grouped = Admin.isAdmin();
+  const editorBanner = Admin.isEditor()
+    ? `<div class="editor-notice">${ICONS.info}<div><strong>Editor access</strong> — News, Press &amp; Transport changes publish <strong>instantly</strong>. No admin approval required.</div></div>`
+    : '';
+  let navHtml;
+  if (grouped) {
+    const byGroup = new Map(ADMIN_GROUPS.map((g) => [g.id, []]));
+    for (const t of tabs) {
+      if (!byGroup.has(t.group)) byGroup.set(t.group, []);
+      byGroup.get(t.group).push(t);
+    }
+    navHtml = `<nav class="admin-nav" id="admin-tabs" aria-label="Admin sections">
+      ${ADMIN_GROUPS.filter((g) => (byGroup.get(g.id) || []).length).map((g) => `
+        <section class="admin-nav-group" data-group="${g.id}">
+          <div class="admin-nav-h">${esc(g.label)}</div>
+          <div class="admin-tabs">
+            ${byGroup.get(g.id).map((t) => `<button data-atab="${t.id}" class="${t.id === adminState.tab ? 'active' : ''}">${esc(t.label)}</button>`).join('')}
+          </div>
+        </section>`).join('')}
+    </nav>`;
+  } else {
+    navHtml = `<div class="admin-tabs" id="admin-tabs">
+      ${tabs.map((t) => `<button data-atab="${t.id}" class="${t.id === adminState.tab ? 'active' : ''}">${esc(t.label)}</button>`).join('')}
+    </div>`;
+  }
+  view().innerHTML = `${editorBanner}${navHtml}<div id="panel"></div>`;
   document.getElementById('admin-tabs').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-atab]');
     if (b) setTab(b.dataset.atab);
@@ -824,10 +857,10 @@ async function renderVenuesMgr() {
   const panel = document.getElementById('panel');
   panel.innerHTML = `
     <div class="admin-head">
-      <h2>Venue manager</h2>
+      <h2>Venues &amp; Stadiums</h2>
       <button class="btn btn-primary btn-sm" id="ven-add">${ICONS.plus}<span>Add venue</span></button>
     </div>
-    <p class="mgr-note">${ICONS.info}<span>A venue’s <strong>type</strong> drives the allocation rules: Media Centres allow 1 Lunch + 1 Dinner per day; Stadiums allow 1 Media Café meal per day; Training Sites have <strong>no meal vouchers</strong> (transport &amp; info only).</span></p>
+    <p class="mgr-note">${ICONS.info}<span>Every venue carries a <strong>type</strong> (drives allocation: MMC = 1 Lunch + 1 Dinner, Stadium = 1 Media Café meal, Training = no meal vouchers), an optional <strong>3-letter code</strong>, assigned <strong>caterer profiles</strong>, and its supported <strong>operational languages</strong>. Toggle <strong>Active</strong> to hide a venue without deleting its history.</span></p>
     <div id="ven-editor"></div>
     <div class="card" id="ven-list">${loadingHtml()}</div>`;
   document.getElementById('ven-add').addEventListener('click', () => openVenueEditor(null));
@@ -850,17 +883,24 @@ function renderVenueList() {
   if (!el) return;
   const list = adminState.venues;
   if (!list.length) { el.innerHTML = '<div class="empty" style="padding:28px">No venues yet. Add your first venue.</div>'; return; }
-  el.innerHTML = list.map((l) => `
-    <div class="mgr-item">
+  el.innerHTML = list.map((l) => {
+    const codePill = l.code ? `<span class="mono venue-code-pill" title="Venue code">${esc(l.code)}</span>` : '';
+    const activeChip = l.active === false ? '<span class="chip chip-off">Inactive</span>' : '<span class="chip chip-on">Active</span>';
+    const langs = Array.isArray(l.languages) ? l.languages : [];
+    const langBits = langs.length ? ` · <span class="mono" style="color:var(--faint)">${esc(langs.join(', ').toUpperCase())}</span>` : '';
+    const caterers = Array.isArray(l.caterers) ? l.caterers : [];
+    const catBits = caterers.length ? ` · caterer: ${esc(caterers.join(', '))}` : '';
+    return `<div class="mgr-item">
       <div class="mgr-main">
-        <div class="mgr-title">${venueBadge(l.type)}<span>${esc(l.name)}</span></div>
-        <div class="mgr-sub">${esc(l.zone || '—')} · ${esc(l.window || 'no window set')} · meals: ${esc((l.allowedMeals || []).join(', ') || '—')}</div>
+        <div class="mgr-title">${venueBadge(l.type)}${codePill}<span>${esc(l.name)}</span>${activeChip}</div>
+        <div class="mgr-sub">${esc(l.zone || '—')} · ${esc(l.window || 'no window set')} · meals: ${esc((l.allowedMeals || []).join(', ') || '—')}${langBits}${catBits}</div>
       </div>
       <div class="mgr-actions">
         <button class="btn btn-ghost btn-icon" title="Edit" data-edit="${esc(l.id)}">${ICONS.edit}</button>
         <button class="btn btn-danger btn-icon" title="Delete" data-del="${esc(l.id)}">${ICONS.trash}</button>
       </div>
-    </div>`).join('');
+    </div>`;
+  }).join('');
   el.querySelectorAll('[data-edit]').forEach((b) =>
     b.addEventListener('click', () => openVenueEditor(adminState.venues.find((l) => l.id === b.dataset.edit))));
   el.querySelectorAll('[data-del]').forEach((b) =>
@@ -869,11 +909,18 @@ function renderVenueList() {
 
 function openVenueEditor(item) {
   const ed = document.getElementById('ven-editor');
-  const it = item || { name: '', type: 'MMC', zone: '', window: '' };
+  const it = item || { name: '', type: 'MMC', zone: '', window: '', code: '', caterers: [], languages: [], active: true };
+  const langs = Array.isArray(it.languages) ? it.languages : [];
+  const caterers = Array.isArray(it.caterers) ? it.caterers : (it.caterer ? [it.caterer] : []);
+  const activeChecked = it.active === false ? '' : 'checked';
   ed.innerHTML = `
     <div class="editor">
-      <div class="field"><label>Venue name</label>
-        <input class="input" id="ven-name" value="${esc(it.name)}" placeholder="e.g. Main Media Centre"></div>
+      <div class="row2">
+        <div class="field"><label>Venue name</label>
+          <input class="input" id="ven-name" value="${esc(it.name)}" placeholder="e.g. Main Media Centre"></div>
+        <div class="field"><label>Venue code <span class="hint">— 2–5 letters, e.g. MMC, KFS</span></label>
+          <input class="input mono" id="ven-code" value="${esc(it.code || '')}" maxlength="5" style="text-transform:uppercase" placeholder="MMC"></div>
+      </div>
       <div class="row2">
         <div class="field"><label>Type</label>
           <select class="select" id="ven-type">${VENUE_TYPES.map((t) => `<option value="${t.v}" ${t.v === it.type ? 'selected' : ''}>${t.label}</option>`).join('')}</select></div>
@@ -882,6 +929,18 @@ function openVenueEditor(item) {
       </div>
       <div class="field"><label>Service window</label>
         <input class="input" id="ven-window" value="${esc(it.window || '')}" placeholder="e.g. 08:00 – 23:00 or Match windows"></div>
+      <div class="field"><label>Assigned caterer(s) <span class="hint">— comma-separated, e.g. "SSC MMC Ops, ARAMEX Field"</span></label>
+        <input class="input" id="ven-caterers" value="${esc(caterers.join(', '))}" placeholder="Caterer profile names"></div>
+      <div class="field"><label>Supported operational languages <span class="hint">— shown to media as flags</span></label>
+        <div class="lang-picker" id="ven-langs">${LANGUAGES.map((l) => `
+          <label class="lang-opt${langs.includes(l.code) ? ' on' : ''}">
+            <input type="checkbox" value="${l.code}" ${langs.includes(l.code) ? 'checked' : ''}>
+            <span class="lang-flag">${l.flag}</span><span class="lang-opt-name">${esc(l.name)}</span>
+          </label>`).join('')}</div>
+      </div>
+      <div class="field">
+        <label class="switch"><input type="checkbox" id="ven-active" ${activeChecked}><span>Venue is active <span class="hint">— inactive venues are hidden from the client app</span></span></label>
+      </div>
       <div class="editor-actions">
         <button class="btn btn-ghost btn-sm" id="ven-cancel">Cancel</button>
         <button class="btn btn-primary btn-sm" id="ven-save">${ICONS.check}<span>${item ? 'Save changes' : 'Add venue'}</span></button>
@@ -890,17 +949,30 @@ function openVenueEditor(item) {
   ed.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   document.getElementById('ven-cancel').addEventListener('click', () => { ed.innerHTML = ''; });
   document.getElementById('ven-save').addEventListener('click', () => saveVenue(item ? item.id : null));
+  $all('#ven-langs .lang-opt input').forEach((cb) => cb.addEventListener('change', () => {
+    cb.closest('.lang-opt').classList.toggle('on', cb.checked);
+  }));
   document.getElementById('ven-name').focus();
 }
 
 async function saveVenue(id) {
+  const codeRaw = val('ven-code').trim().toUpperCase();
+  const caterersRaw = val('ven-caterers').trim();
   const payload = {
     name: val('ven-name').trim(),
     type: val('ven-type'),
     zone: val('ven-zone').trim(),
     window: val('ven-window').trim(),
+    code: codeRaw,
+    caterers: caterersRaw ? caterersRaw.split(',').map((s) => s.trim()).filter(Boolean) : [],
+    languages: $all('#ven-langs input:checked').map((c) => c.value),
+    active: document.getElementById('ven-active').checked,
   };
   if (!payload.name) { toast('Please enter a venue name.', 'error'); return; }
+  if (payload.code && !/^[A-Z0-9]{2,5}$/.test(payload.code)) {
+    toast('Venue code must be 2–5 uppercase letters or digits.', 'error');
+    return;
+  }
   try {
     if (id) await API.put('/locations/' + id, payload, true);
     else await API.post('/locations', payload, true);
@@ -1523,10 +1595,11 @@ async function saveNews(id) {
     if (id) await API.put('/news/' + id, payload, true);
     else created = await API.post('/news', payload, true);
     document.getElementById('news-editor').innerHTML = '';
+    const liveNote = Admin.isEditor() ? ' — now live in the app' : '';
     if (created && created.push && created.push.total > 0) {
-      toast(`Update published — pushed to ${created.push.sent}/${created.push.total} device(s).`, 'success');
+      toast(`Update published${liveNote} — pushed to ${created.push.sent}/${created.push.total} device(s).`, 'success');
     } else {
-      toast(id ? 'Update saved.' : 'Update published.', 'success');
+      toast(id ? `Update saved${liveNote}.` : `Update published${liveNote}.`, 'success');
     }
     await loadNews();
   } catch (e) { handleAdminErr(e); }
@@ -1657,7 +1730,8 @@ async function savePress(id) {
     if (id) await API.put('/press-conferences/' + id, payload, true);
     else await API.post('/press-conferences', payload, true);
     document.getElementById('pc-editor').innerHTML = '';
-    toast(id ? 'Conference saved.' : 'Conference added.', 'success');
+    const liveNote = Admin.isEditor() ? ' — now live in the app' : '';
+    toast((id ? 'Conference saved' : 'Conference added') + liveNote + '.', 'success');
     await loadPress();
   } catch (e) { handleAdminErr(e); }
 }
@@ -1827,7 +1901,8 @@ async function saveTransport(id) {
     if (id) await API.put('/transport/' + id, payload, true);
     else await API.post('/transport', payload, true);
     document.getElementById('tr-editor').innerHTML = '';
-    toast(id ? 'Route saved.' : 'Route added.', 'success');
+    const liveNote = Admin.isEditor() ? ' — now live in the app' : '';
+    toast((id ? 'Route saved' : 'Route added') + liveNote + '.', 'success');
     await loadTransport();
   } catch (e) { handleAdminErr(e); }
 }
@@ -1947,7 +2022,8 @@ async function deleteCategory(id) {
 
 const NAME_MASTERS = {
   teams: { title: 'Team manager', add: 'Add team', endpoint: '/teams', state: 'teams', ph: 'e.g. Japan',
-    note: 'Teams populate the <strong>Team</strong> dropdown in the Press Conference editor.' },
+    hasCode: true, codePh: 'e.g. JPN', codeLabel: 'Team code (FIFA 3-letter)',
+    note: 'Teams populate the <strong>Team</strong> dropdown in the Press Conference editor. The optional 3-letter code renders on stadium boards and match cards.' },
   rooms: { title: 'PC Room manager', add: 'Add room', endpoint: '/rooms', state: 'rooms', ph: 'e.g. PC Room 3',
     note: 'PC rooms populate the <strong>Room</strong> dropdown in the Press Conference editor.' },
 };
@@ -1994,14 +2070,18 @@ function renderNameList(kind) {
   if (!el) return;
   const list = adminState[cfg.state];
   if (!list.length) { el.innerHTML = `<div class="empty" style="padding:28px">Nothing here yet — ${esc(cfg.add.toLowerCase())}.</div>`; return; }
-  el.innerHTML = list.map((it) => `
-    <div class="mgr-item">
-      <div class="mgr-main"><div class="mgr-title">${esc(it.name)}</div></div>
+  el.innerHTML = list.map((it) => {
+    const codePill = (cfg.hasCode && it.code)
+      ? `<span class="mono venue-code-pill" title="${esc(cfg.codeLabel || 'Code')}">${esc(it.code)}</span>`
+      : '';
+    return `<div class="mgr-item">
+      <div class="mgr-main"><div class="mgr-title">${codePill}<span>${esc(it.name)}</span></div></div>
       <div class="mgr-actions">
         <button class="btn btn-ghost btn-icon" title="Edit" data-edit="${esc(it.id)}">${ICONS.edit}</button>
         <button class="btn btn-danger btn-icon" title="Delete" data-del="${esc(it.id)}">${ICONS.trash}</button>
       </div>
-    </div>`).join('');
+    </div>`;
+  }).join('');
   el.querySelectorAll('[data-edit]').forEach((b) =>
     b.addEventListener('click', () => openNameEditor(kind, adminState[cfg.state].find((x) => x.id === b.dataset.edit))));
   el.querySelectorAll('[data-del]').forEach((b) =>
@@ -2011,11 +2091,15 @@ function renderNameList(kind) {
 function openNameEditor(kind, item) {
   const cfg = NAME_MASTERS[kind];
   const ed = document.getElementById('nm-editor');
-  const it = item || { name: '' };
+  const it = item || { name: '', code: '' };
+  const codeRow = cfg.hasCode ? `
+    <div class="field"><label>${esc(cfg.codeLabel || 'Code')} <span class="hint">— optional, 2–4 letters</span></label>
+      <input class="input mono" id="nm-code" value="${esc(it.code || '')}" maxlength="4" style="text-transform:uppercase" placeholder="${esc(cfg.codePh || '')}"></div>` : '';
   ed.innerHTML = `
     <div class="editor">
       <div class="field"><label>Name</label>
         <input class="input" id="nm-name" value="${esc(it.name)}" placeholder="${esc(cfg.ph)}"></div>
+      ${codeRow}
       <div class="editor-actions">
         <button class="btn btn-ghost btn-sm" id="nm-cancel">Cancel</button>
         <button class="btn btn-primary btn-sm" id="nm-save">${ICONS.check}<span>${item ? 'Save changes' : cfg.add}</span></button>
@@ -2031,9 +2115,18 @@ async function saveName(kind, id) {
   const cfg = NAME_MASTERS[kind];
   const name = val('nm-name').trim();
   if (!name) { toast('Please enter a name.', 'error'); return; }
+  const payload = { name };
+  if (cfg.hasCode) {
+    const code = (val('nm-code') || '').trim().toUpperCase();
+    if (code && !/^[A-Z0-9]{2,4}$/.test(code)) {
+      toast('Code must be 2–4 uppercase letters or digits.', 'error');
+      return;
+    }
+    payload.code = code;
+  }
   try {
-    if (id) await API.put(cfg.endpoint + '/' + id, { name }, true);
-    else await API.post(cfg.endpoint, { name }, true);
+    if (id) await API.put(cfg.endpoint + '/' + id, payload, true);
+    else await API.post(cfg.endpoint, payload, true);
     document.getElementById('nm-editor').innerHTML = '';
     toast(id ? 'Saved.' : 'Added.', 'success');
     await loadNameMaster(kind);

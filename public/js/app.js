@@ -187,7 +187,9 @@ async function loadConfig() {
       API.get('/tabs').catch(() => []),
     ]);
     state.meta = meta;
-    state.locations = locations || [];
+    // Client only sees venues explicitly marked active (default true). Admin
+    // still sees the full list via its own /locations fetch.
+    state.locations = (locations || []).filter((l) => l.active !== false);
     state.customTabs = customTabs || [];
     // Theme first — allTabs() reads THEME.builtInTabs, so navs must be built
     // after the theme is loaded, otherwise renames and reorders would flash.
@@ -527,8 +529,7 @@ function locationOptions(selectedId) {
       const closed = l.operatingToday === false;
       const suffix = closed ? ' — closed today' : quotaSuffix(l);
       const disabledAttr = (closed || allMealsExhausted(l)) ? 'disabled' : '';
-      const prefix = l.code ? `[${l.code}] ` : '';
-      html += `<option value="${esc(l.id)}" ${l.id === selectedId ? 'selected' : ''} ${disabledAttr}>${esc(prefix + l.name)}${esc(suffix)}</option>`;
+      html += `<option value="${esc(l.id)}" ${l.id === selectedId ? 'selected' : ''} ${disabledAttr}>${esc(l.name)}${esc(suffix)}</option>`;
     }
     html += '</optgroup>';
   }
@@ -765,7 +766,7 @@ async function submitVoucher() {
       vAlert('quota', e.message);
       // Refresh locations so the UI reflects the new sold-out / closed state.
       API.get('/locations').then((locs) => {
-        state.locations = locs || state.locations;
+        state.locations = (locs || state.locations).filter((l) => l.active !== false);
         updateMeals(state.form.locationId);
         // Rebuild the location dropdown so the option's suffix updates too.
         const sel = document.getElementById('v-location');

@@ -13,7 +13,7 @@
  * concurrent requests across multiple cloud instances.
  */
 
-const { getSeedData, ASIAN_CUP_2027_STADIUMS, matchdaysForVenueName, codeForVenueName } = require('../seed');
+const { getSeedData, ASIAN_CUP_2027_STADIUMS, matchdaysForVenueName } = require('../seed');
 
 const backend = 'postgres';
 let pool = null;
@@ -62,59 +62,36 @@ async function seedAsianCupDefaults() {
   const { rows: locRows } = await q('SELECT id, name, type FROM locations');
   // Keyword match must be scoped to Stadium rows only, otherwise a like-named
   // Training or MMC venue would block a stadium insert (e.g. legacy prod
-  // "Al-Shabab Club Training Field" vs canonical "Al-Shabab Stadium").
+  // "Al-Shabab Club Training Field" vs canonical "Al Shabab Stadium").
   const stadiumNames = locRows.filter((r) => r.type === 'Stadium').map((r) => String(r.name || '').toLowerCase());
   const existingIds = new Set(locRows.map((r) => r.id));
 
   for (const s of ASIAN_CUP_2027_STADIUMS) {
     const matched = existingIds.has(s.id) || stadiumNames.some((n) => s.keywords.some((k) => n.includes(k)));
     if (matched) continue;
-    await q('INSERT INTO locations (id, name, type, zone, "window", code) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO NOTHING',
-      [s.id, s.name, 'Stadium', `${s.city} — Stadium`, 'Match windows', s.code]);
+    await q('INSERT INTO locations (id, name, type, zone, "window") VALUES ($1,$2,$3,$4,$5) ON CONFLICT (id) DO NOTHING',
+      [s.id, s.name, 'Stadium', `${s.city} — Stadium`, 'Match windows']);
   }
 
-  // Repair: if two or more locations somehow share a code (from a previous
-  // over-eager backfill), keep the canonical winner (whose name → code lookup
-  // still returns that code) and blank the rest so an admin can reassign.
-  const { rows: coded } = await q("SELECT id, name, code FROM locations WHERE code IS NOT NULL AND code <> ''");
-  const byCode = new Map();
-  for (const r of coded) {
-    const c = String(r.code).toUpperCase();
-    if (!byCode.has(c)) byCode.set(c, []);
-    byCode.get(c).push(r);
-  }
-  for (const [code, rows] of byCode) {
-    if (rows.length < 2) continue;
-    const canonical = rows.find((r) => codeForVenueName(r.name) === code) || rows[0];
-    for (const r of rows) {
-      if (r.id !== canonical.id) await q('UPDATE locations SET code = NULL WHERE id = $1', [r.id]);
-    }
-  }
-
-  // Backfill missing 3-letter code on any location we can resolve by name.
-  // Uniqueness is enforced here (not the DB) so a fuzzy keyword collision
-  // between two similarly-named venues doesn't silently create duplicate
-  // codes — the first match wins, the rest stay empty for an admin to set.
-  const { rows: allCodes } = await q("SELECT code FROM locations WHERE code IS NOT NULL AND code <> ''");
-  const usedCodes = new Set(allCodes.map((r) => String(r.code).toUpperCase()));
-  const { rows: needCodes } = await q("SELECT id, name FROM locations WHERE code IS NULL OR code = ''");
-  for (const loc of needCodes) {
-    const code = codeForVenueName(loc.name);
-    if (!code || usedCodes.has(code)) continue;
-    await q('UPDATE locations SET code = $1 WHERE id = $2', [code, loc.id]);
-    usedCodes.add(code);
-  }
-
+  // Reconcile AFC Asian Cup 2027 matchdays against the canonical poster source
+  // of truth: remove AFC-tagged rows no longer in the schedule and add any
+  // missing ones. Admin-added rows carry a different note and are untouched.
+  const CANON_NOTE = 'AFC Asian Cup 2027';
   const { rows: stadiums } = await q("SELECT id, name FROM locations WHERE type = 'Stadium'");
   for (const loc of stadiums) {
     const dates = matchdaysForVenueName(loc.name);
-    for (const date of dates) {
+    const canonical = new Set(dates);
+    // Remove stale AFC-tagged rows.
+    await q('DELETE FROM venue_matchdays WHERE venue_id = $1 AND note = $2 AND date <> ALL($3::text[])',
+      [loc.id, CANON_NOTE, dates]);
+    // Insert missing ones.
+    for (const date of canonical) {
       const id = 'MD-' + Math.random().toString(36).slice(2, 8).toUpperCase();
       await q(
         `INSERT INTO venue_matchdays (id, venue_id, date, note)
          VALUES ($1,$2,$3,$4)
          ON CONFLICT (venue_id, date) DO NOTHING`,
-        [id, loc.id, date, 'AFC Asian Cup 2027']
+        [id, loc.id, date, CANON_NOTE]
       );
     }
   }
@@ -141,6 +118,9 @@ async function migrate() {
       code     TEXT
     );
     ALTER TABLE locations ADD COLUMN IF NOT EXISTS code TEXT;
+    ALTER TABLE locations ADD COLUMN IF NOT EXISTS caterers TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE locations ADD COLUMN IF NOT EXISTS languages TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE locations ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true;
     CREATE TABLE IF NOT EXISTS users (
       email                TEXT PRIMARY KEY,
       accreditation_number TEXT NOT NULL,
@@ -204,8 +184,10 @@ async function migrate() {
     );
     CREATE TABLE IF NOT EXISTS teams (
       id   TEXT PRIMARY KEY,
-      name TEXT NOT NULL
+      name TEXT NOT NULL,
+      code TEXT
     );
+    ALTER TABLE teams ADD COLUMN IF NOT EXISTS code TEXT;
     CREATE TABLE IF NOT EXISTS rooms (
       id   TEXT PRIMARY KEY,
       name TEXT NOT NULL
@@ -305,8 +287,8 @@ async function seedIfEmpty() {
 
   for (const l of seed.locations) {
     await q(
-      'INSERT INTO locations (id, name, type, zone, "window", code) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO NOTHING',
-      [l.id, l.name, l.type, l.zone, l.window, l.code || null]
+      'INSERT INTO locations (id, name, type, zone, "window") VALUES ($1,$2,$3,$4,$5) ON CONFLICT (id) DO NOTHING',
+      [l.id, l.name, l.type, l.zone, l.window]
     );
   }
   for (const u of seed.users) {
@@ -418,37 +400,70 @@ async function getMeta() {
 
 // ---- locations --------------------------------------------------------------
 
+// Row-to-object mapper: turns the caterers / languages JSON strings into real
+// arrays, and normalises `active` (default true when the row predates that
+// column). Callers get the same shape file-store returns.
+function locFromRow(r) {
+  if (!r) return null;
+  const parseJsonArr = (v) => {
+    if (Array.isArray(v)) return v;
+    if (!v) return [];
+    try { const p = JSON.parse(v); return Array.isArray(p) ? p : []; } catch (e) { return []; }
+  };
+  return {
+    id: r.id, name: r.name, type: r.type, zone: r.zone, window: r.window,
+    code: r.code || '',
+    caterers: parseJsonArr(r.caterers),
+    languages: parseJsonArr(r.languages),
+    active: r.active !== false,
+  };
+}
+
 async function listLocations() {
   const { rows } = await q('SELECT * FROM locations ORDER BY type, name');
-  return rows;
+  return rows.map(locFromRow);
 }
 
 async function getLocation(id) {
   const { rows } = await q('SELECT * FROM locations WHERE id = $1', [id]);
-  return rows[0] || null;
+  return rows[0] ? locFromRow(rows[0]) : null;
 }
 
 async function createLocation(loc) {
-  await q('INSERT INTO locations (id, name, type, zone, "window", code) VALUES ($1,$2,$3,$4,$5,$6)', [
-    loc.id, loc.name, loc.type, loc.zone, loc.window, loc.code || null,
-  ]);
+  await q(
+    'INSERT INTO locations (id, name, type, zone, "window", code, caterers, languages, active) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+    [
+      loc.id, loc.name, loc.type, loc.zone, loc.window,
+      loc.code || null,
+      JSON.stringify(Array.isArray(loc.caterers) ? loc.caterers : []),
+      JSON.stringify(Array.isArray(loc.languages) ? loc.languages : []),
+      loc.active !== false,
+    ]
+  );
   return loc;
 }
 
 async function updateLocation(id, fields) {
-  const allowed = ['name', 'type', 'zone', 'window', 'code'];
+  const allowed = ['name', 'type', 'zone', 'window', 'code', 'active'];
   const sets = [];
   const vals = [];
   for (const f of allowed) {
     if (fields[f] !== undefined) {
-      vals.push(fields[f]);
+      vals.push(f === 'code' ? (fields[f] || null) : fields[f]);
+      sets.push(`"${f}" = $${vals.length}`);
+    }
+  }
+  // Array fields are persisted as JSON strings.
+  for (const f of ['caterers', 'languages']) {
+    if (fields[f] !== undefined) {
+      vals.push(JSON.stringify(Array.isArray(fields[f]) ? fields[f] : []));
       sets.push(`"${f}" = $${vals.length}`);
     }
   }
   if (!sets.length) return getLocation(id);
   vals.push(id);
   const { rows } = await q(`UPDATE locations SET ${sets.join(', ')} WHERE id = $${vals.length} RETURNING *`, vals);
-  return rows[0] || null;
+  return rows[0] ? locFromRow(rows[0]) : null;
 }
 
 async function deleteLocation(id) {
@@ -719,15 +734,20 @@ async function listTeams() {
   return rows;
 }
 async function createTeam(item) {
-  await q('INSERT INTO teams (id, name) VALUES ($1,$2)', [item.id, item.name]);
+  await q('INSERT INTO teams (id, name, code) VALUES ($1,$2,$3)', [item.id, item.name, item.code || null]);
   return item;
 }
 async function updateTeam(id, fields) {
-  if (fields.name === undefined) {
+  const sets = [];
+  const vals = [];
+  if (fields.name !== undefined) { vals.push(fields.name); sets.push(`name = $${vals.length}`); }
+  if (fields.code !== undefined) { vals.push(fields.code || null); sets.push(`code = $${vals.length}`); }
+  if (!sets.length) {
     const { rows } = await q('SELECT * FROM teams WHERE id = $1', [id]);
     return rows[0] || null;
   }
-  const { rows } = await q('UPDATE teams SET name = $1 WHERE id = $2 RETURNING *', [fields.name, id]);
+  vals.push(id);
+  const { rows } = await q(`UPDATE teams SET ${sets.join(', ')} WHERE id = $${vals.length} RETURNING *`, vals);
   return rows[0] || null;
 }
 async function deleteTeam(id) {
