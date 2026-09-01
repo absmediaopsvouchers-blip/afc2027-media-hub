@@ -985,3 +985,23 @@ body.keyboard-open .bottomnav {
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 .empty svg { width: 40px; height: 40px; color: var(--line); margin-bottom: 10px; }
+
+/* ---- PWA shell polish -------------------------------------------------------
+   iOS Safari's long-press callout ("Copy Link", "Open in New Tab", "Save Image")
+   is separate from the `contextmenu` event and can only be turned off in CSS.
+   Pairs with UrlGuard.lockContextMenu() in js/common.js. Text and form fields
+   are deliberately left alone so copy/paste keeps working where volunteers need
+   it (accreditation numbers, voucher codes).
+   -------------------------------------------------------------------------- */
+a,
+img,
+button,
+[role='button'],
+[data-tab] {
+  -webkit-touch-callout: none;
+}
+
+img {
+  -webkit-user-drag: none;
+  user-select: none;
+}

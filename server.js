@@ -128,7 +128,12 @@ async function main() {
       description: 'Digital meal vouchers and media information hub for AFC Asian Cup 2027.',
       start_url: '/',
       scope: '/',
+      // Mirrors public/manifest.webmanifest. This response replaces the static
+      // manifest entirely, so it has to restate the standalone contract —
+      // otherwise a re-install after a branding change opens in a browser tab
+      // with the address bar showing.
       display: 'standalone',
+      display_override: ['standalone', 'fullscreen'],
       orientation: 'portrait',
       background_color: hex(s.bgColor, '#12274a'),
       theme_color: hex(s.brandColor, '#12274a'),

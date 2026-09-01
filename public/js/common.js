@@ -33,6 +33,10 @@ const Admin = {
   // scope check verifies the voucher's accreditation against MEO before
   // permitting a redeem; here it just gates the UI to the Redeemer tab.
   isBroadcastVolunteer() { return this.role() === 'broadcast-volunteer'; },
+  // Any open dashboard session: a shared operator key, or a per-user staff
+  // token. Staff sign-ins never set a key, so checking key() alone would drop
+  // them back to the login card on every reload.
+  hasSession() { return !!this.key() || this.isStaff(); },
   // Anyone who can operate the voucher redeemer — admin, legacy volunteer key,
   // broadcasting volunteer key, or a per-user staff account.
   canRedeem() { return this.isAdmin() || this.isVolunteer() || this.isBroadcastVolunteer() || this.isStaff(); },
@@ -89,6 +93,97 @@ const API = {
   put(p, b, admin) { return this._req('PUT', p, b, admin); },
   del(p, admin) { return this._req('DELETE', p, undefined, admin); },
 };
+
+/* ---- address-bar guard ----------------------------------------------------
+   Hides the URL surface of the installed app. Three jobs:
+
+     • Snapshot the launch query string, then strip it off the address bar, so
+       a shared link's parameters (accreditation numbers, article ids, keys
+       someone pasted in) don't sit on screen or persist into history.
+     • Gate /admin so a typed or forwarded deep link lands on the client app
+       instead of the staff sign-in card. Entry is granted only by tapping
+       Admin inside the app, which sets a one-shot session flag.
+     • Suppress the long-press / right-click menu on links and images so
+       "Copy Link Address" and "Open in New Tab" are not on offer.
+
+   None of this is access control. Every /api/admin route is checked against
+   ADMIN_KEY / VOLUNTEER_KEY / EDITOR_KEY / BROADCAST_KEY or a staff token on
+   the server (src/routes.js) and that remains the only thing keeping data
+   safe. This layer just keeps URLs out of sight.
+   -------------------------------------------------------------------------- */
+
+const UrlGuard = {
+  ENTRY_KEY: 'mh.adminEntry',
+
+  // Captured at script-eval time, before scrubQuery() rewrites the address bar.
+  _launch: (function () {
+    try { return new URLSearchParams(location.search); }
+    catch (e) { return new URLSearchParams(''); }
+  }()),
+
+  /** Read a query parameter from the URL the page was originally opened with. */
+  launchParam(name) { return this._launch.get(name) || ''; },
+
+  /**
+   * Drop the query string from the address bar, keeping the path and the hash.
+   * The hash is the client app's router (#news, #voucher, …) so it has to
+   * survive; app.js cleans the article id out of it once that's been consumed.
+   */
+  scrubQuery() {
+    try {
+      if (!location.search) return;
+      history.replaceState({}, document.title, location.pathname + location.hash);
+    } catch (e) { /* cosmetic — never break boot over it */ }
+  },
+
+  /** Replace the address bar with a clean site root and stop rendering. */
+  redirectToRoot() {
+    try { location.replace('/'); }
+    catch (e) { location.href = '/'; }
+  },
+
+  /**
+   * Mark that the user is heading to /admin from inside the app. Consumed once
+   * by adminEntryAllowed(); a typed or pasted /admin never has it.
+   */
+  grantAdminEntry() {
+    try { sessionStorage.setItem(this.ENTRY_KEY, '1'); } catch (e) { /* private mode */ }
+  },
+
+  /**
+   * True when /admin may render its sign-in card: either a session is already
+   * open (a reload mid-shift must not sign anyone out) or the user just came
+   * through the in-app Admin link. The flag is one-shot but re-granted on every
+   * page load that passes, so refreshing the login screen keeps working.
+   */
+  adminEntryAllowed() {
+    if (Admin.hasSession()) return true;
+    try {
+      if (sessionStorage.getItem(this.ENTRY_KEY) !== '1') return false;
+      return true;
+    } catch (e) { return true; } // storage blocked — fail open rather than lock staff out
+  },
+
+  /** Suppress "Copy Link Address" / "Open in New Tab" / "Save Image". */
+  lockContextMenu() {
+    var EDITABLE = 'input, textarea, select, [contenteditable=""], [contenteditable="true"]';
+    var TARGETS = 'a, img, picture, svg, button, [role="button"]';
+    document.addEventListener('contextmenu', function (e) {
+      var el = e.target;
+      if (!el || !el.closest) return;
+      if (el.closest(EDITABLE)) return;          // keep paste in form fields
+      if (el.closest(TARGETS)) e.preventDefault();
+    });
+    document.addEventListener('dragstart', function (e) {
+      var el = e.target;
+      if (el && el.closest && el.closest('a, img')) e.preventDefault();
+    });
+  },
+};
+
+// Runs on every page that loads common.js — client app, admin, share.
+UrlGuard.scrubQuery();
+document.addEventListener('DOMContentLoaded', function () { UrlGuard.lockContextMenu(); });
 
 /* ---- text / DOM ----------------------------------------------------------- */
 

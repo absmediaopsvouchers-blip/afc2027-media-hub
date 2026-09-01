@@ -123,7 +123,12 @@ function applyBrandTextFromTheme(t, meta) {
 
 function init() {
   document.getElementById('brand-mark').innerHTML = ICONS.ticket;
-  document.getElementById('admin-link').innerHTML = ICONS.lock + '<span>Admin</span>';
+  const adminLink = document.getElementById('admin-link');
+  adminLink.innerHTML = ICONS.lock + '<span>Admin</span>';
+  // /admin only renders its sign-in card for someone who arrived through this
+  // link — a typed or forwarded /admin URL is bounced back to the client app.
+  // See UrlGuard in common.js.
+  adminLink.addEventListener('click', () => UrlGuard.grantAdminEntry());
 
   // Apply the last-known branding synchronously, BEFORE the first render, so the
   // custom colours, logo, header text and built-in tab labels are correct on
@@ -151,7 +156,15 @@ function init() {
   // selects which article to scroll to and highlight once News renders.
   const { tabId, articleId } = parseHash();
   if (TABS.some((t) => t.id === tabId)) state.tab = tabId;
-  if (articleId) state.newsDeepLinkId = articleId;
+  if (articleId) {
+    state.newsDeepLinkId = articleId;
+    // The article id has been read into state — take it back out of the address
+    // bar so a forwarded push link doesn't leave a record id on display. The
+    // tab part of the hash stays; it's the app's router.
+    try {
+      history.replaceState({}, document.title, location.pathname + '#' + tabId);
+    } catch (e) { /* cosmetic — ignore */ }
+  }
 
   loadConfig().then(() => {
     // No explicit hash yet — apply the admin-configured default tab (falls

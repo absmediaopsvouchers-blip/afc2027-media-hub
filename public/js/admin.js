@@ -138,6 +138,14 @@ function readTranslationsBlock(prefix) {
 /* ---- shell ---------------------------------------------------------------- */
 
 function init() {
+  // Direct-URL guard. Someone who typed or was sent /admin without a session
+  // and without coming through the in-app Admin link never sees the sign-in
+  // card — they land on the client app with a clean address bar. The real
+  // enforcement is the key/token check on every /api/admin route; this only
+  // keeps the staff entry point out of circulation.
+  if (!UrlGuard.adminEntryAllowed()) { UrlGuard.redirectToRoot(); return; }
+  UrlGuard.grantAdminEntry(); // keep the door open across reloads of this tab
+
   document.getElementById('brand-mark').innerHTML = ICONS.dash;
   document.getElementById('client-link').innerHTML = ICONS.back + '<span>Client App</span>';
 
@@ -153,7 +161,7 @@ function init() {
   // Apply saved branding to the admin shell too (colours, font, logo, bg).
   loadTheme().then(() => applyLogo(THEME.logo));
 
-  if (Admin.key()) showDashboard();
+  if (Admin.hasSession()) showDashboard();
   else showLogin();
 }
 
