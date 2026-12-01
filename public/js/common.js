@@ -614,6 +614,9 @@ function applyTheme(t) {
   if (isHex(t.brandColor)) {
     s.setProperty('--brand', t.brandColor);
     s.setProperty('--brand-2', mixHex(t.brandColor, '#ffffff', 0.16));
+    // Sign-in backdrop: the same hue, taken down to a night tone so the
+    // login screen stays on-brand without hard-coding a second colour.
+    s.setProperty('--login-bg', mixHex(t.brandColor, '#000000', 0.66));
   }
   if (isHex(t.accentColor)) {
     s.setProperty('--accent', t.accentColor);

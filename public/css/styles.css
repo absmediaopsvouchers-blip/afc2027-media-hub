@@ -19,6 +19,10 @@
 
   --brand: #12274a;
   --brand-2: #1d3c70;
+  /* Sign-in backdrop — the brand navy taken down to a night tone, the
+     Media Hub's answer to the Dashboard's `bg-night`. applyTheme() re-derives
+     it from the admin's brand colour so a rebrand carries to the login. */
+  --login-bg: #071020;
   --accent: #2f6bff;
   --accent-press: #1f54d6;
   --accent-soft: #e8f0ff;

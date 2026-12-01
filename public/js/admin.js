@@ -159,7 +159,13 @@ function init() {
   });
 
   // Apply saved branding to the admin shell too (colours, font, logo, bg).
-  loadTheme().then(() => applyLogo(THEME.logo));
+  // The cached theme is applied synchronously first so the sign-in card is
+  // branded on its very first paint — the same "defaults + local cache"
+  // pre-auth story as the Dashboard login, which cannot read Firestore until
+  // someone is signed in. The live theme then refreshes the card in place.
+  THEME = readCachedTheme();
+  applyTheme(THEME);
+  loadTheme().then(() => { applyLogo(THEME.logo); refreshLoginIdentity(); });
 
   if (Admin.hasSession()) showDashboard();
   else showLogin();
@@ -199,49 +205,115 @@ function renderRoleBadge() {
   bar.insertBefore(chip, logout);
 }
 
+/**
+ * Identity shown on the sign-in card. Mirrors the Central Dashboard's login,
+ * which names the event rather than the module: the app name over the event
+ * subtitle. Pre-auth this resolves from defaults plus the cached theme — the
+ * live theme refreshes it in place through refreshLoginIdentity().
+ */
+function loginIdentity() {
+  const t = (typeof THEME === 'object' && THEME) ? THEME : {};
+  const logo = typeof t.logo === 'string' && t.logo.startsWith('data:') ? t.logo : '';
+  return {
+    name: t.appName || t.headerTitle || 'AFC Media Hub',
+    sub: t.headerSubtitle || 'AFC Asian Cup 2027 · Media Operations',
+    logo,
+  };
+}
+
+/** Repaint the identity on an open sign-in card without touching the fields. */
+function refreshLoginIdentity() {
+  if (!document.getElementById('login-form')) return;
+  const id = loginIdentity();
+  const title = document.getElementById('login-title');
+  const sub = document.getElementById('login-sub');
+  const brand = document.getElementById('login-brand');
+  if (title) title.textContent = id.name;
+  if (sub) sub.textContent = id.sub;
+  if (brand) brand.innerHTML = id.logo ? `<img src="${esc(id.logo)}" alt="">` : ICONS.shield;
+}
+
+/**
+ * Full-screen sign-in, matched to the Central Dashboard's login: app chrome
+ * out of the way, a branded night backdrop, a gold-contoured card carrying the
+ * event identity above a gold rule, labelled fields, one inline error line and
+ * a gold CTA that reports its own progress.
+ *
+ * `err` paints the error line. A failed attempt no longer re-renders the card,
+ * so what was typed in the username survives — only the secret is cleared.
+ */
 function showLogin(err) {
   teardownTransients();
   const badge = document.getElementById('role-badge');
   if (badge) badge.remove();
   document.getElementById('logout-btn').style.display = 'none';
+  document.body.classList.add('login-mode');
+
   const mode = sessionStorage.getItem('mh.loginMode') === 'key' ? 'key' : 'staff';
   const isStaff = mode === 'staff';
+  const id = loginIdentity();
+
   view().innerHTML = `
-    <div class="login-wrap">
-      <div class="card login-card">
-        <div class="login-icon">${ICONS.lock}</div>
-        <h1>Sign in</h1>
-        <p>Volunteers and caterers: sign in with your assigned account. Admins and content editors: use your shared operator key.</p>
-        <div class="login-mode-toggle" role="tablist">
+    <div class="login-screen">
+      <form class="login-card" id="login-form" novalidate>
+        <div class="login-brand" id="login-brand">${id.logo ? `<img src="${esc(id.logo)}" alt="">` : ICONS.shield}</div>
+        <h1 class="login-title" id="login-title">${esc(id.name)}</h1>
+        <p class="login-sub" id="login-sub">${esc(id.sub)}</p>
+        <div class="login-rule"></div>
+
+        <div class="login-mode-toggle" role="tablist" aria-label="Sign-in method">
           <button type="button" role="tab" data-lmode="staff" class="${isStaff ? 'active' : ''}" aria-selected="${isStaff}">${ICONS.users}<span>Staff account</span></button>
           <button type="button" role="tab" data-lmode="key" class="${!isStaff ? 'active' : ''}" aria-selected="${!isStaff}">${ICONS.lock}<span>Operator key</span></button>
         </div>
-        ${err ? `<div class="alert alert-error" style="text-align:left">${ICONS.alert}<div>${esc(err)}</div></div>` : ''}
-        <div id="login-fields">
-          ${isStaff ? staffLoginFieldsHtml() : keyLoginFieldsHtml()}
-        </div>
-        <button class="btn btn-primary btn-block" id="login-btn">${ICONS.lock}<span>${isStaff ? 'Sign in' : 'Unlock dashboard'}</span></button>
-      </div>
+
+        ${isStaff ? staffLoginFieldsHtml() : keyLoginFieldsHtml()}
+
+        <p class="login-error" id="login-error" role="alert"${err ? '' : ' hidden'}>${err ? esc(err) : ''}</p>
+
+        <button class="btn btn-primary btn-block" id="login-btn" type="submit">${ICONS.lock}<span>${isStaff ? 'Sign in' : 'Unlock dashboard'}</span></button>
+
+        <p class="login-foot">${isStaff
+          ? 'Volunteers and caterers — use the account your venue manager issued.'
+          : 'Admins and content editors — use your shared operator key.'}</p>
+        <a class="login-back" href="/">${ICONS.back}<span>Back to Media Hub</span></a>
+      </form>
     </div>`;
+
+  const errEl = document.getElementById('login-error');
+  const btn = document.getElementById('login-btn');
+  const btnLabel = btn.querySelector('span');
+  const idleLabel = btnLabel.textContent;
+
+  const setError = (msg) => {
+    errEl.textContent = msg || '';
+    errEl.hidden = !msg;
+  };
+  const setBusy = (busy) => {
+    btn.disabled = busy;
+    btnLabel.textContent = busy ? 'Signing in…' : idleLabel;
+  };
 
   document.querySelectorAll('[data-lmode]').forEach((b) => b.addEventListener('click', () => {
     sessionStorage.setItem('mh.loginMode', b.dataset.lmode);
     showLogin();
   }));
 
-  const submit = async () => {
+  const submit = async (ev) => {
+    if (ev) ev.preventDefault();
+    setError('');
+    let payload;
+    if (isStaff) {
+      const username = (val('login-username') || '').trim();
+      const password = val('login-password') || '';
+      if (!username || !password) { setError('Enter a username and password.'); return; }
+      payload = { username, password };
+    } else {
+      const key = val('login-key') || '';
+      if (!key) { setError('Enter your operator key.'); return; }
+      payload = { key };
+    }
+    setBusy(true);
     try {
-      let payload;
-      if (isStaff) {
-        const username = (val('login-username') || '').trim();
-        const password = val('login-password') || '';
-        if (!username || !password) { showLogin('Enter a username and password.'); return; }
-        payload = { username, password };
-      } else {
-        const key = val('login-key') || '';
-        if (!key) return;
-        payload = { key };
-      }
       const r = await API.post('/admin/login', payload);
       Admin.clear();
       Admin.setRole(r.role || (isStaff ? 'staff' : 'admin'));
@@ -256,26 +328,38 @@ function showLogin(err) {
       }
       showDashboard();
     } catch (e) {
-      showLogin(e.message || 'Sign-in failed. Please try again.');
+      setBusy(false);
+      setError(e.message || 'Sign-in failed. Please try again.');
+      // Clear the secret only — re-typing a username after every slip is the
+      // thing that makes a key-entry screen miserable on a phone.
+      const secret = document.getElementById(isStaff ? 'login-password' : 'login-key');
+      if (secret) { secret.value = ''; secret.focus(); }
     }
   };
-  document.getElementById('login-btn').addEventListener('click', submit);
-  ['login-username', 'login-password', 'login-key'].forEach((id) => {
-    const el = document.getElementById(id);
-    if (el) el.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
-  });
+
+  document.getElementById('login-form').addEventListener('submit', submit);
   const first = document.getElementById(isStaff ? 'login-username' : 'login-key');
   if (first) first.focus();
 }
 
 function staffLoginFieldsHtml() {
   return `
-    <div class="field"><input class="input" id="login-username" type="text" placeholder="Username" autocomplete="username" autocapitalize="off" spellcheck="false"></div>
-    <div class="field"><input class="input" id="login-password" type="password" placeholder="Password" autocomplete="current-password"></div>`;
+    <div class="field">
+      <label for="login-username">Username</label>
+      <input class="input" id="login-username" type="text" autocomplete="username" autocapitalize="off" spellcheck="false">
+    </div>
+    <div class="field">
+      <label for="login-password">Password</label>
+      <input class="input" id="login-password" type="password" autocomplete="current-password">
+    </div>`;
 }
 
 function keyLoginFieldsHtml() {
-  return `<div class="field"><input class="input" id="login-key" type="password" placeholder="Admin, volunteer, editor or broadcast key" autocomplete="current-password"></div>`;
+  return `
+    <div class="field">
+      <label for="login-key">Operator key</label>
+      <input class="input" id="login-key" type="password" autocomplete="current-password" placeholder="Admin, volunteer, editor or broadcast key">
+    </div>`;
 }
 
 // Content-editor role: News, Press Conferences and Transport CRUD only. No
@@ -296,6 +380,7 @@ function visibleTabs() {
 }
 
 function showDashboard() {
+  document.body.classList.remove('login-mode');
   document.getElementById('logout-btn').style.display = '';
   if (Admin.isVolunteer() || Admin.isBroadcastVolunteer() || Admin.isStaff()) adminState.tab = 'redeem';
   else if (Admin.isEditor() && !EDITOR_TAB_IDS.includes(adminState.tab)) adminState.tab = 'news';

@@ -4,17 +4,114 @@
 
 /* ---- login gate ----------------------------------------------------------- */
 
-.login-wrap { max-width: 420px; margin: 8vh auto 0; }
-.login-card { padding: 30px 26px; text-align: center; }
-.login-icon {
-  width: 56px; height: 56px; margin: 0 auto 16px; border-radius: 16px;
-  display: grid; place-items: center; color: #fff;
-  background: linear-gradient(135deg, var(--brand) 0%, var(--brand-2) 100%);
+/* =============================================================================
+   Sign-in — full-screen takeover, matched to the Central Dashboard's login:
+   no app chrome, a branded night backdrop, and a single gold-contoured card
+   carrying the event identity above a gold rule.
+   ========================================================================== */
+
+body.login-mode { background: var(--login-bg); }
+body.login-mode .appbar { display: none; }
+body.login-mode .view { max-width: none; margin: 0; padding: 0; }
+
+.login-screen {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex; align-items: center; justify-content: center;
+  padding: calc(24px + env(safe-area-inset-top, 0px)) 16px
+           calc(24px + env(safe-area-inset-bottom, 0px));
+  background:
+    radial-gradient(900px 520px at 50% -12%, rgba(255, 255, 255, .10), transparent 62%),
+    radial-gradient(760px 440px at 50% 112%, rgba(255, 197, 49, .11), transparent 60%),
+    var(--login-bg);
 }
-.login-icon svg { width: 28px; height: 28px; }
-.login-card h1 { font-size: 1.3rem; margin-bottom: 6px; }
-.login-card p { color: var(--muted); margin: 0 0 20px; font-size: .92rem; }
-.login-card .field { text-align: left; }
+
+.login-card {
+  position: relative;
+  width: 100%; max-width: 390px;
+  padding: 30px 28px 24px;
+  border: 1px solid transparent;
+  border-radius: var(--r-lg);
+  background:
+    linear-gradient(var(--surface), var(--surface)) padding-box,
+    var(--gold-metallic) border-box;
+  box-shadow: 0 26px 64px -20px rgba(0, 0, 0, .70), 0 6px 14px -6px rgba(0, 0, 0, .45);
+}
+/* Inset top highlight — the same bevel every .card in the suite carries. */
+.login-card::before {
+  content: '';
+  position: absolute; inset: 0;
+  border-radius: inherit;
+  border-top: 1px solid rgba(255, 255, 255, .6);
+  pointer-events: none;
+}
+
+.login-brand {
+  width: 46px; height: 46px; margin: 0 0 16px;
+  border-radius: 13px; overflow: hidden;
+  display: grid; place-items: center;
+  color: var(--gold-ink);
+  background: var(--gold-btn);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .55), 0 6px 14px -6px rgba(200, 145, 20, .6);
+}
+.login-brand svg { width: 24px; height: 24px; }
+.login-brand img { width: 100%; height: 100%; object-fit: cover; }
+
+.login-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.24rem; font-weight: 800; letter-spacing: -.01em;
+  color: var(--ink);
+}
+.login-sub { margin: 5px 0 0; font-size: .86rem; color: var(--muted); }
+
+.login-rule {
+  height: 2px; margin: 14px 0 20px;
+  border-radius: 999px;
+  background: var(--gold-metallic);
+}
+
+.login-card .field { margin-bottom: 14px; text-align: left; }
+.login-card .field > label { margin-bottom: 6px; font-size: .8rem; color: var(--ink-2); }
+.login-card .input { padding: 11px 13px; font-size: .95rem; }
+
+.login-error {
+  margin: 0 0 14px;
+  font-size: .85rem; font-weight: 600; color: var(--bad);
+}
+.login-error[hidden] { display: none; }
+
+.login-foot {
+  margin: 14px 0 0;
+  font-size: .78rem; line-height: 1.5; color: var(--faint); text-align: center;
+}
+.login-back {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  width: 100%; margin-top: 8px; padding: 8px 0;
+  font-size: .8rem; font-weight: 600; color: var(--muted);
+}
+.login-back:hover { color: var(--ink); }
+.login-back svg { width: 14px; height: 14px; }
+
+/* Method switch — gold active pill, so the card reads as one gold system. */
+.login-mode-toggle {
+  display: flex; gap: 4px; padding: 4px; margin: 0 0 18px;
+  background: var(--surface-2); border: 1px solid var(--line);
+  border-radius: 999px;
+}
+.login-mode-toggle button {
+  flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  border: 0; background: transparent; cursor: pointer;
+  padding: 8px 10px; border-radius: 999px;
+  font: inherit; font-size: .85rem; font-weight: 600; color: var(--muted);
+  transition: background .15s, color .15s;
+}
+.login-mode-toggle button:hover { color: var(--ink); }
+.login-mode-toggle button.active {
+  background: var(--gold-btn); color: var(--gold-ink);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5);
+}
+.login-mode-toggle svg { width: 15px; height: 15px; }
 
 /* ---- sub navigation (tabs) ------------------------------------------------ */
 
@@ -443,22 +540,6 @@
 /* =============================================================================
    Login — mode toggle (staff account vs operator key)
    ========================================================================== */
-
-.login-mode-toggle {
-  display: flex; gap: 4px; padding: 4px; margin: 0 0 18px;
-  background: var(--surface-2); border: 1px solid var(--line);
-  border-radius: 999px;
-}
-.login-mode-toggle button {
-  flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 7px;
-  border: 0; background: transparent; cursor: pointer;
-  padding: 8px 10px; border-radius: 999px;
-  font: inherit; font-size: .85rem; font-weight: 600; color: var(--muted);
-  transition: background .15s, color .15s;
-}
-.login-mode-toggle button:hover { color: var(--ink); }
-.login-mode-toggle button.active { background: var(--accent); color: #fff; }
-.login-mode-toggle svg { width: 15px; height: 15px; }
 
 /* =============================================================================
    Redeemer — venue banner (AFC gold treatment) + cross-venue mismatch state
