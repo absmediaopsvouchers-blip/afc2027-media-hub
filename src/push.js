@@ -84,6 +84,39 @@ async function sendNewsPush(item) {
   return { sent, failed, total: subs.length };
 }
 
+/**
+ * Send one payload to one browser, rather than broadcasting. Shuttle alerts
+ * are addressed: only the journalists tracking a particular departure should
+ * be woken by it.
+ *
+ * A subscription the push service reports as gone is pruned, exactly as in the
+ * broadcast path, so an uninstalled app stops costing a send every minute.
+ *
+ * @param {{endpoint: string, keys: object}|undefined} sub
+ * @returns {Promise<boolean>} true when the push service accepted it
+ */
+async function sendToSubscription(sub, payload) {
+  if (!configured || !sub || !sub.endpoint) return false;
+  try {
+    await webPush.sendNotification(
+      { endpoint: sub.endpoint, keys: sub.keys },
+      JSON.stringify({
+        icon: '/icons/notification-icon-256.png',
+        badge: '/icons/notification-badge-96.png',
+        ...payload,
+      })
+    );
+    return true;
+  } catch (err) {
+    if (err.statusCode === 404 || err.statusCode === 410) {
+      await store.deletePushSubscription(sub.endpoint).catch(() => {});
+    } else {
+      console.error('[push] direct send failed:', err.statusCode || '', err.message);
+    }
+    return false;
+  }
+}
+
 /** Admin-triggered diagnostic push — same delivery path as a real news post,
  *  so if it arrives the pipeline is healthy end-to-end. */
 async function sendTestPush() {
@@ -95,4 +128,10 @@ async function sendTestPush() {
   });
 }
 
-module.exports = { configured, publicKey: VAPID_PUBLIC_KEY, sendNewsPush, sendTestPush };
+module.exports = {
+  configured,
+  publicKey: VAPID_PUBLIC_KEY,
+  sendNewsPush,
+  sendTestPush,
+  sendToSubscription,
+};

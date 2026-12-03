@@ -17,11 +17,16 @@
  *     GET    /api/vouchers/active           today's active vouchers by accreditation (cross-device)
  *     GET    /api/vouchers/:id              live voucher status (Pending/Redeemed)
  *     GET    /api/news                       news feed
+ *     GET    /api/news/:id/attachments        documents on one news item (metadata)
+ *     GET    /api/news/:newsId/attachments/:id  download a stored PDF / Word document
  *     GET    /api/press-conferences          schedule
- *     GET    /api/transport                  shuttle info
+ *     GET    /api/training-schedule          training sites timetable (?date / ?team / ?locationId)
+ *     GET    /api/transport                  shuttle info, with timetable + service status
  *     GET    /api/push/vapid-public-key      Web Push public key (503 if unconfigured)
  *     POST   /api/push/subscribe             register a browser for News push notifications
  *     POST   /api/push/unsubscribe           remove a push subscription
+ *     GET·POST /api/transport/subscriptions  track a shuttle departure for pre-departure push
+ *     DELETE /api/transport/subscriptions/:id  stop tracking (scoped by push endpoint)
  *
  *   CLIENT HUB  (require x-client-token header — issued by /api/auth/login)
  *     GET    /api/me/profile                own profile (photo bib redacted for non-photographers)
@@ -55,7 +60,11 @@
  *     GET    /api/admin/export.csv          download full voucher log (CSV)
  *     POST·PUT·DELETE /api/locations[/:id]  venue manager
  *     POST·PUT·DELETE /api/news[/:id]       news manager (POST also broadcasts a push notification)
+ *     POST·DELETE /api/news/:id/attachments[/:attId]  PDF / Word documents (editor key)
  *     POST·PUT·DELETE /api/press-conferences[/:id]   press manager
+ *     POST·PUT·DELETE /api/training-schedule[/:id]   training timetable (editor key)
+ *     POST   /api/admin/transport/:id/status  publish a delay / cancellation (editor key,
+ *                                           pushes to everyone tracking that route today)
  *     POST   /api/admin/reset-vouchers      wipe ALL voucher data (needs confirm:true)
  *     POST·PUT·DELETE /api/admin/tabs[/:id] client-app custom tab manager
  *     GET    /api/tabs                      custom tabs (public sees "all" tabs;
@@ -81,6 +90,7 @@ const {
   DEFAULT_PRIORITY_TIER,
   INVENTORY_TYPES,
   MATCH_BOOKING_STATUSES,
+  TRAINING_ACCESS_TYPES,
   // Client Hub policy — every booking / VAPP / correction decision lives in
   // rules.js so it stays pure and unit-testable; the handlers below only
   // gather the inputs and translate the verdict into a response.
@@ -92,6 +102,7 @@ const {
 } = require('./rules');
 const { eventTimezone, todayInTz } = require('./time');
 const { buildVoucherWorkbook } = require('./xlsx-export');
+const docs = require('./attachments');
 
 // Exact copy the UI shows (and the closed-loop spec mandates) when an email is
 // not in the MEO accreditation roster.
@@ -181,7 +192,11 @@ function isPushSubscription(body) {
   );
 }
 
-// ---- news attachments (images / PDFs stored as base64 data URLs) ------------
+// ---- news images (small files, inlined as base64 data URLs) ----------------
+// Documents (PDF / Word) do NOT come through here: they are uploaded one at a
+// time to /api/news/:id/attachments and stored as bytes, because a multi-MB
+// data URL in the news row would be re-read on every feed load. See
+// src/attachments.js and documentEntry() below.
 const ATT_ALLOWED = /^(image\/(png|jpe?g|gif|webp)|application\/pdf)$/i;
 const ATT_MAX_BYTES = 3 * 1024 * 1024; // 3 MB per file (decoded)
 const ATT_MAX_COUNT = 4;
@@ -193,6 +208,11 @@ function validateAttachments(raw) {
   if (raw.length > ATT_MAX_COUNT) return { ok: false, error: `Please attach at most ${ATT_MAX_COUNT} files.` };
   const out = [];
   for (const a of raw) {
+    // Document entries carry no bytes: they describe a row in
+    // news_attachments and are re-derived from it, never trusted from the
+    // client — see syncDocumentEntries. Skipping them here is what lets an
+    // admin save a news item by posting back the feed it was given.
+    if (a && (a.kind === 'document' || (!a.dataUrl && typeof a.url === 'string'))) continue;
     if (!a || typeof a.dataUrl !== 'string') return { ok: false, error: 'Invalid attachment.' };
     const m = a.dataUrl.match(/^data:([^;]+);base64,([A-Za-z0-9+/=]+)$/);
     if (!m) return { ok: false, error: 'Each attachment must be a base64 data URL.' };
@@ -203,6 +223,186 @@ function validateAttachments(raw) {
     out.push({ name: String(a.name || 'file').slice(0, 140), type: m[1], dataUrl: a.dataUrl });
   }
   return { ok: true, attachments: out };
+}
+
+// ---- news documents (PDF / Word, stored as bytes in the database) ----------
+// Images stay as base64 data URLs in news.attachments above: they are small and
+// the client inlines them. Documents are different — a 6 MB PDF in a JSON
+// column would be re-read on every feed load, and Railway's filesystem is
+// ephemeral, so the bytes live in their own table and are fetched by URL.
+
+/** The metadata entry a stored document contributes to news.attachments. */
+function documentEntry(newsId, meta) {
+  return {
+    kind: 'document',
+    id: meta.id,
+    name: meta.name,
+    type: meta.mimeType,
+    size: meta.byteSize,
+    sha256: meta.sha256,
+    url: `/api/news/${encodeURIComponent(newsId)}/attachments/${encodeURIComponent(meta.id)}`,
+  };
+}
+
+/**
+ * Rewrite a news item's attachment list so its document entries match the rows
+ * that actually exist. The stored rows are the authority: a client echoing the
+ * feed back on save can neither invent a download URL nor resurrect a file
+ * that has been deleted.
+ *
+ * @param {string}   newsId
+ * @param {object[]} [imageEntries] the image attachments to keep; read from the
+ *                                  stored item when omitted
+ */
+async function syncDocumentEntries(newsId, imageEntries) {
+  const stored = await store.listNewsAttachments(newsId);
+  let images = imageEntries;
+  if (!images) {
+    const item = (await store.listNews()).find((n) => n.id === newsId);
+    images = (item && Array.isArray(item.attachments) ? item.attachments : [])
+      .filter((a) => a && a.kind !== 'document' && typeof a.dataUrl === 'string');
+  }
+  const attachments = [...images, ...stored.map((m) => documentEntry(newsId, m))];
+  await store.updateNews(newsId, { attachments });
+  return attachments;
+}
+
+// ---- shuttle timetable / service status ------------------------------------
+
+const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_DEPARTURES = 60;
+
+const TRANSPORT_STATUSES = ['ON_TIME', 'DELAYED', 'CANCELLED', 'SUSPENDED'];
+const TRANSPORT_STATUS_LABELS = {
+  ON_TIME: 'running on time',
+  DELAYED: 'delayed',
+  CANCELLED: 'cancelled',
+  SUSPENDED: 'suspended',
+};
+
+/**
+ * Normalise an editor-supplied departure board.
+ *
+ * Every departure needs a stable id, because a push subscription points at
+ * one: renumbering them on each save would silently move a journalist's alert
+ * onto a different bus. An id the editor sends is kept; otherwise it is derived
+ * from the time, which is stable for as long as that departure exists.
+ */
+function sanitizeDepartures(raw) {
+  if (raw === undefined || raw === null) return { ok: true, departures: [] };
+  if (!Array.isArray(raw)) return { ok: false, error: 'Departures must be a list.' };
+  if (raw.length > MAX_DEPARTURES) {
+    return { ok: false, error: `Please list at most ${MAX_DEPARTURES} departures.` };
+  }
+  const seen = new Set();
+  const out = [];
+  for (const d of raw) {
+    const time = String((d && d.time) || '').trim();
+    if (!HHMM_RE.test(time)) {
+      return { ok: false, error: `“${time || 'A departure'}” is not a time in HH:mm (24-hour).` };
+    }
+    const id = String((d && d.id) || '').trim() || `DEP-${time.replace(':', '')}`;
+    if (seen.has(id)) return { ok: false, error: 'Two departures share the same id.' };
+    seen.add(id);
+    out.push({ id, time, note: String((d && d.note) || '').trim().slice(0, 140) });
+  }
+  out.sort((a, b) => a.time.localeCompare(b.time));
+  return { ok: true, departures: out };
+}
+
+/**
+ * Push a service-status change to everyone tracking a departure on this route
+ * today. `lastNotifiedStatus` makes it idempotent: saving DELAYED twice sends
+ * one alert, so correcting a typo does not wake the press corps again.
+ */
+async function notifyRouteStatus(route, status, note) {
+  const subs = await store.listSubscriptionsForRoute(route.id, todayInTz());
+  const pending = subs.filter((s) => s.lastNotifiedStatus !== status);
+  if (!pending.length) return { sent: 0, failed: 0, total: 0 };
+  const browsers = new Map((await store.listPushSubscriptions()).map((p) => [p.endpoint, p]));
+  let sent = 0;
+  let failed = 0;
+  for (const s of pending) {
+    const ok = await push.sendToSubscription(browsers.get(s.pushEndpoint), {
+      title: `${route.route} is ${TRANSPORT_STATUS_LABELS[status] || status}`,
+      body: note || `Service update for your ${s.departureTime} shuttle.`,
+      data: {
+        deep_link_url: '/#transport',
+        route_id: route.id,
+        departure_id: s.departureId,
+        status,
+      },
+    });
+    if (ok) sent += 1;
+    else failed += 1;
+    // Marked either way: a push service that refused this send will refuse the
+    // next one too, and re-trying on every status save would be worse than a
+    // missed alert.
+    await store.markDepartureSubscriptionNotified(s.id, { lastNotifiedStatus: status });
+  }
+  return { sent, failed, total: pending.length };
+}
+
+/**
+ * The signed-in client's accreditation, when a client token happens to be
+ * present. Departure tracking does not require one — it is scoped by push
+ * endpoint, like the rest of /api/push — but attributing a subscription lets
+ * the desk explain to a journalist where an alert came from.
+ */
+async function optionalClientAcr(req) {
+  const token = String(req.get('x-client-token') || '').trim();
+  if (!token) return null;
+  const session = await store.getClientSession(token);
+  if (!session || new Date(session.expiresAt).getTime() <= Date.now()) return null;
+  return session.accreditationNumber || null;
+}
+
+// ---- training sites schedule -----------------------------------------------
+
+const TRAINING_STATUSES = ['SCHEDULED', 'MOVED', 'CANCELLED'];
+
+/** Validate a training session, merging over an existing row on PUT. */
+function sanitizeTrainingSession(body, existing) {
+  const e = existing || {};
+  const take = (k, fallback) => (body[k] === undefined ? (e[k] == null ? fallback : e[k]) : String(body[k] == null ? '' : body[k]).trim());
+  const s = {};
+
+  s.date = take('date', '');
+  if (!DATE_RE.test(s.date)) return { ok: false, error: 'Please give a date as YYYY-MM-DD.' };
+
+  for (const [k, label] of [['startTime', 'start time'], ['endTime', 'end time']]) {
+    s[k] = take(k, '');
+    if (s[k] !== '' && !HHMM_RE.test(s[k])) {
+      return { ok: false, error: `Please give the ${label} as HH:mm (24-hour).` };
+    }
+  }
+  // String comparison is enough for zero-padded HH:mm.
+  if (s.startTime && s.endTime && s.endTime <= s.startTime) {
+    return { ok: false, error: 'The end time must be after the start time.' };
+  }
+
+  s.teamName = take('teamName', '').slice(0, 80);
+  if (!s.teamName) return { ok: false, error: 'Please name the team.' };
+
+  s.locationId = take('locationId', '');
+  if (!s.locationId) return { ok: false, error: 'Please choose a training site.' };
+
+  s.accessType = take('accessType', 'FIRST_15_MIN') || 'FIRST_15_MIN';
+  if (!TRAINING_ACCESS_TYPES.includes(s.accessType)) {
+    return { ok: false, error: `Access must be one of: ${TRAINING_ACCESS_TYPES.join(', ')}.` };
+  }
+
+  s.status = (take('status', 'SCHEDULED') || 'SCHEDULED').toUpperCase();
+  if (!TRAINING_STATUSES.includes(s.status)) {
+    return { ok: false, error: `Status must be one of: ${TRAINING_STATUSES.join(', ')}.` };
+  }
+
+  s.notes = take('notes', '').slice(0, 400);
+  if (body.translations !== undefined) {
+    s.translations = sanitizeTranslations(body.translations, ['teamName', 'notes']);
+  }
+  return { ok: true, session: s };
 }
 
 // ---- theme / design settings ------------------------------------------------
@@ -2074,7 +2274,7 @@ async function requireQuotaAccess(req, res, next) {
 // ---- Venue quotas + matchdays ----------------------------------------------
 
 const MEAL_TYPES_ALL = ['Lunch', 'Dinner', 'Meal'];
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+// DATE_RE / HHMM_RE live with the shuttle-timetable helpers above.
 
 /** Enrich a raw quota row with the venue name + live generated count. */
 async function decorateQuota(row) {
@@ -2641,6 +2841,7 @@ router.post('/news', requireContentEditor, wrap(async (req, res) => {
 }));
 
 router.put('/news/:id', requireContentEditor, wrap(async (req, res) => {
+  let syncAttachments = false;
   const fields = {};
   for (const f of ['title', 'body', 'category']) {
     if (req.body[f] !== undefined) fields[f] = String(req.body[f]).trim();
@@ -2650,16 +2851,92 @@ router.put('/news/:id', requireContentEditor, wrap(async (req, res) => {
     const att = validateAttachments(req.body.attachments);
     if (!att.ok) return res.status(400).json({ error: att.error });
     fields.attachments = att.attachments;
+    syncAttachments = true;
   }
   if (req.body.translations !== undefined) fields.translations = sanitizeTranslations(req.body.translations, ['title', 'body']);
   const updated = await store.updateNews(req.params.id, fields);
   if (!updated) return res.status(404).json({ error: 'News item not found.' });
+  // validateAttachments kept only the images; the document entries come back
+  // from the stored rows, so a save can never drop or forge one.
+  if (syncAttachments) {
+    updated.attachments = await syncDocumentEntries(req.params.id, fields.attachments);
+  }
   res.json(updated);
 }));
 
 router.delete('/news/:id', requireContentEditor, wrap(async (req, res) => {
   const ok = await store.deleteNews(req.params.id);
   if (!ok) return res.status(404).json({ error: 'News item not found.' });
+  res.json({ ok: true });
+}));
+
+// ---- News documents (PDF / Word) -------------------------------------------
+// One file per request, base64 in a JSON body: that keeps each upload far
+// inside the 16 MB body limit and matches how the rest of this API takes
+// binaries, with no multipart dependency to add.
+
+router.get('/news/:id/attachments', wrap(async (req, res) => {
+  res.json((await store.listNewsAttachments(req.params.id)).map((m) => documentEntry(req.params.id, m)));
+}));
+
+router.post('/news/:id/attachments', requireContentEditor, wrap(async (req, res) => {
+  const already = await store.listNewsAttachments(req.params.id);
+  if (already.length >= docs.MAX_PER_NEWS) {
+    return res.status(400).json({
+      code: 'TOO_MANY_ATTACHMENTS',
+      error: `Please attach at most ${docs.MAX_PER_NEWS} documents to one update.`,
+    });
+  }
+
+  // The bytes decide what this file is; a declared type that disagrees with
+  // them is refused rather than corrected.
+  const v = docs.validateDocumentUpload(req.body);
+  if (!v.ok) return res.status(400).json({ code: v.code, error: v.error });
+
+  let meta;
+  try {
+    meta = await store.putNewsAttachment({ ...v.attachment, newsId: req.params.id });
+  } catch (err) {
+    if (err && err.code === 'NEWS_NOT_FOUND') {
+      return res.status(404).json({ code: 'NEWS_NOT_FOUND', error: 'News item not found.' });
+    }
+    throw err;
+  }
+  await syncDocumentEntries(req.params.id);
+  res.status(201).json(documentEntry(req.params.id, meta));
+}));
+
+router.get('/news/:newsId/attachments/:id', wrap(async (req, res) => {
+  const att = await store.getNewsAttachment(req.params.id);
+  // The news id in the path has to match the row, so the URL cannot be
+  // rewritten to walk another article's documents.
+  if (!att || att.newsId !== req.params.newsId) {
+    return res.status(404).json({ error: 'Attachment not found.' });
+  }
+  // A PDF opens in the viewer; a Word file has nothing to open in, so it
+  // downloads. ?download=1 forces the download either way.
+  const inline = req.query.download === undefined && att.mimeType === 'application/pdf';
+  res.set('Content-Type', att.mimeType);
+  res.set('Content-Length', String(att.content.length));
+  res.set('Content-Disposition', docs.contentDisposition(att.name, inline));
+  // The bytes were sniffed on the way in, but a browser that sniffs them again
+  // and guesses something executable is the whole attack this guards against.
+  res.set('X-Content-Type-Options', 'nosniff');
+  // The id is unique per upload and the bytes never change under it, so this
+  // is safe to cache hard — a matchday press release is fetched by hundreds of
+  // devices at once.
+  res.set('Cache-Control', 'public, max-age=86400, immutable');
+  if (att.sha256) res.set('ETag', `"${att.sha256}"`);
+  res.send(att.content);
+}));
+
+router.delete('/news/:newsId/attachments/:id', requireContentEditor, wrap(async (req, res) => {
+  // Listed rather than loaded: this only needs the ownership check, and the
+  // list query deliberately leaves the bytes behind.
+  const owned = (await store.listNewsAttachments(req.params.newsId)).some((m) => m.id === req.params.id);
+  if (!owned) return res.status(404).json({ error: 'Attachment not found.' });
+  await store.deleteNewsAttachment(req.params.id);
+  await syncDocumentEntries(req.params.newsId);
   res.json({ ok: true });
 }));
 
@@ -2851,6 +3128,104 @@ router.delete('/press-conferences/:id', requireContentEditor, wrap(async (req, r
 
 const TRANSPORT_TYPES = ['Stadium', 'Training'];
 
+// ---- shuttle departure tracking (push) -------------------------------------
+// Scoped by push endpoint, not by login. Tracking a bus is a browser-level
+// subscription exactly like /api/push/subscribe, and a journalist who has not
+// signed in still needs the alert. The endpoint is a long unguessable URL
+// issued by the push service and has to be registered already (the store
+// enforces that with a foreign key), so it serves as the bearer of this scope.
+// These are registered before /transport/:id purely so they read together.
+
+router.get('/transport/subscriptions', pushLimiter, wrap(async (req, res) => {
+  const endpoint = String(req.query.endpoint || '').trim();
+  if (!endpoint) return res.status(400).json({ error: 'A push endpoint is required.' });
+  const date = String(req.query.date || '').trim();
+  if (date && !DATE_RE.test(date)) {
+    return res.status(400).json({ error: 'Please give a date as YYYY-MM-DD.' });
+  }
+  res.json(await store.listDepartureSubscriptionsByEndpoint(endpoint, date || undefined));
+}));
+
+router.post('/transport/subscriptions', pushLimiter, wrap(async (req, res) => {
+  const endpoint = String(req.body.endpoint || '').trim();
+  if (!endpoint) return res.status(400).json({ error: 'A push endpoint is required.' });
+
+  const routeId = String(req.body.routeId || '').trim();
+  const route = (await store.listTransport()).find((r) => r.id === routeId);
+  if (!route) return res.status(404).json({ error: 'Shuttle route not found.' });
+
+  // The departure has to be on the published timetable: the alert quotes its
+  // time, so accepting a free-text one would let a client schedule a push at
+  // any moment it liked.
+  const departureId = String(req.body.departureId || '').trim();
+  const dep = (Array.isArray(route.departures) ? route.departures : []).find((d) => d.id === departureId);
+  if (!dep) {
+    return res.status(404).json({ code: 'DEPARTURE_NOT_FOUND', error: 'That departure is not on the timetable.' });
+  }
+
+  const date = String(req.body.date || '').trim() || todayInTz();
+  if (!DATE_RE.test(date)) return res.status(400).json({ error: 'Please give a date as YYYY-MM-DD.' });
+
+  const lead = req.body.leadMinutes === undefined ? 15 : Number(req.body.leadMinutes);
+  if (!Number.isFinite(lead) || lead < 1 || lead > 120) {
+    return res.status(400).json({ error: 'The reminder lead time must be between 1 and 120 minutes.' });
+  }
+
+  try {
+    const sub = await store.upsertDepartureSubscription({
+      pushEndpoint: endpoint,
+      accreditationNumber: await optionalClientAcr(req),
+      date,
+      routeId,
+      departureId,
+      departureTime: dep.time,
+      leadMinutes: Math.round(lead),
+    });
+    res.status(201).json(sub);
+  } catch (err) {
+    if (err && err.code === 'UNKNOWN_PUSH_ENDPOINT') {
+      return res.status(400).json({
+        code: 'UNKNOWN_PUSH_ENDPOINT',
+        error: 'This browser is not registered for notifications yet.',
+      });
+    }
+    throw err;
+  }
+}));
+
+router.delete('/transport/subscriptions/:id', pushLimiter, wrap(async (req, res) => {
+  // Scoped by endpoint as well as id, so one browser cannot untrack another's
+  // departure by guessing an id.
+  const endpoint = String((req.body && req.body.endpoint) || req.query.endpoint || '').trim();
+  if (!endpoint) return res.status(400).json({ error: 'A push endpoint is required.' });
+  const ok = await store.deleteDepartureSubscription(req.params.id, endpoint);
+  if (!ok) return res.status(404).json({ error: 'That tracking entry was not found.' });
+  res.json({ ok: true });
+}));
+
+// Service status. Shuttle delays are published by the same people who own the
+// rest of the transport CMS, so this takes the editor key despite the /admin
+// path it was specified under.
+router.post('/admin/transport/:id/status', requireContentEditor, wrap(async (req, res) => {
+  const status = String(req.body.status || '').trim().toUpperCase();
+  if (!TRANSPORT_STATUSES.includes(status)) {
+    return res.status(400).json({ error: `Status must be one of: ${TRANSPORT_STATUSES.join(', ')}.` });
+  }
+  const statusNote = String(req.body.statusNote || '').trim().slice(0, 200);
+  const updated = await store.setTransportStatus(req.params.id, { status, statusNote });
+  if (!updated) return res.status(404).json({ error: 'Shuttle route not found.' });
+
+  // Best-effort, like the news broadcast: a push failure never costs the
+  // editor the status change itself.
+  let notified = { sent: 0, failed: 0, total: 0 };
+  try {
+    notified = await notifyRouteStatus(updated, status, statusNote);
+  } catch (err) {
+    console.error('[transport] status push failed:', err.message);
+  }
+  res.json({ ...updated, push: notified });
+}));
+
 router.post('/transport', requireContentEditor, wrap(async (req, res) => {
   const type = TRANSPORT_TYPES.includes(String(req.body.type || '').trim())
     ? String(req.body.type).trim()
@@ -2869,8 +3244,10 @@ router.post('/transport', requireContentEditor, wrap(async (req, res) => {
     notes: String(req.body.notes || '').trim(),
     translations: sanitizeTranslations(req.body.translations, ['route', 'from', 'to', 'frequency', 'notes']),
   };
-  await store.createTransport(item);
-  res.status(201).json(item);
+  const deps = sanitizeDepartures(req.body.departures);
+  if (!deps.ok) return res.status(400).json({ error: deps.error });
+  item.departures = deps.departures;
+  res.status(201).json(await store.createTransport(item));
 }));
 
 router.put('/transport/:id', requireContentEditor, wrap(async (req, res) => {
@@ -2886,6 +3263,11 @@ router.put('/transport/:id', requireContentEditor, wrap(async (req, res) => {
     fields.type = type;
   }
   if (req.body.translations !== undefined) fields.translations = sanitizeTranslations(req.body.translations, ['route', 'from', 'to', 'frequency', 'notes']);
+  if (req.body.departures !== undefined) {
+    const deps = sanitizeDepartures(req.body.departures);
+    if (!deps.ok) return res.status(400).json({ error: deps.error });
+    fields.departures = deps.departures;
+  }
   const updated = await store.updateTransport(req.params.id, fields);
   if (!updated) return res.status(404).json({ error: 'Shuttle route not found.' });
   res.json(updated);
@@ -2894,6 +3276,60 @@ router.put('/transport/:id', requireContentEditor, wrap(async (req, res) => {
 router.delete('/transport/:id', requireContentEditor, wrap(async (req, res) => {
   const ok = await store.deleteTransport(req.params.id);
   if (!ok) return res.status(404).json({ error: 'Shuttle route not found.' });
+  res.json({ ok: true });
+}));
+
+// ---- Training sites schedule ------------------------------------------------
+// Public to read, like the press-conference schedule: a journalist checking
+// which teams train where should not have to sign in. Editors own the writes.
+
+router.get('/training-schedule', wrap(async (req, res) => {
+  const filter = {};
+  for (const [q, k] of [['date', 'date'], ['locationId', 'locationId'], ['team', 'team']]) {
+    const v = String(req.query[q] || '').trim();
+    if (v) filter[k] = v;
+  }
+  if (filter.date && !DATE_RE.test(filter.date)) {
+    return res.status(400).json({ error: 'Please give a date as YYYY-MM-DD.' });
+  }
+  res.json(await store.listTrainingSessions(filter));
+}));
+
+/** The named venue must exist and be a training site. */
+async function checkTrainingSite(locationId) {
+  const loc = await store.getLocation(locationId);
+  if (!loc) return 'Training site not found.';
+  if (loc.type !== 'Training') return 'That venue is not a training site.';
+  return null;
+}
+
+router.post('/training-schedule', requireContentEditor, wrap(async (req, res) => {
+  const v = sanitizeTrainingSession(req.body, null);
+  if (!v.ok) return res.status(400).json({ error: v.error });
+  const siteError = await checkTrainingSite(v.session.locationId);
+  if (siteError) return res.status(400).json({ error: siteError });
+  res.status(201).json(await store.createTrainingSession({ id: uid('TRS'), ...v.session }));
+}));
+
+router.put('/training-schedule/:id', requireContentEditor, wrap(async (req, res) => {
+  // Merged over the stored row, so a partial save cannot blank a field it did
+  // not mention — and the merged whole is validated, not just the new parts.
+  const existing = (await store.listTrainingSessions()).find((s) => s.id === req.params.id);
+  if (!existing) return res.status(404).json({ error: 'Training session not found.' });
+  const v = sanitizeTrainingSession(req.body, existing);
+  if (!v.ok) return res.status(400).json({ error: v.error });
+  if (v.session.locationId !== existing.locationId) {
+    const siteError = await checkTrainingSite(v.session.locationId);
+    if (siteError) return res.status(400).json({ error: siteError });
+  }
+  const updated = await store.updateTrainingSession(req.params.id, v.session);
+  if (!updated) return res.status(404).json({ error: 'Training session not found.' });
+  res.json(updated);
+}));
+
+router.delete('/training-schedule/:id', requireContentEditor, wrap(async (req, res) => {
+  const ok = await store.deleteTrainingSession(req.params.id);
+  if (!ok) return res.status(404).json({ error: 'Training session not found.' });
   res.json({ ok: true });
 }));
 

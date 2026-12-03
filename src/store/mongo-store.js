@@ -64,7 +64,7 @@ async function init() {
 
   const News = model('News', new Schema({ id: { type: String, unique: true }, title: String, body: String, category: String, pinned: Boolean, timestamp: String, attachments: { type: Array, default: [] }, translations: { type: Object, default: {} } }, opts));
   const Press = model('Press', new Schema({ id: { type: String, unique: true }, date: String, time: String, team: String, room: String, status: String, note: String, languages: { type: Array, default: [] }, translations: { type: Object, default: {} } }, opts));
-  const Transport = model('Transport', new Schema({ id: { type: String, unique: true }, route: String, type: String, from: String, to: String, frequency: String, firstDeparture: String, lastDeparture: String, duration: String, notes: String, translations: { type: Object, default: {} } }, opts));
+  const Transport = model('Transport', new Schema({ id: { type: String, unique: true }, route: String, type: String, from: String, to: String, frequency: String, firstDeparture: String, lastDeparture: String, duration: String, notes: String, translations: { type: Object, default: {} }, status: { type: String, default: 'ON_TIME' }, statusNote: { type: String, default: '' }, statusUpdatedAt: { type: String, default: null }, departures: { type: Array, default: [] } }, opts));
   const Category = model('Category', new Schema({ id: { type: String, unique: true }, name: String, color: String }, opts));
   const Team = model('Team', new Schema({ id: { type: String, unique: true }, name: String, code: { type: String, default: '' } }, opts));
   const Room = model('Room', new Schema({ id: { type: String, unique: true }, name: String }, opts));
@@ -154,6 +154,21 @@ async function init() {
     updatedAt: String,
   }, opts);
   const ClientProfile = model('ClientProfile', clientProfileSchema);
+
+  // News document attachments. The bytes go in the document as a Buffer, which
+  // Mongo stores as BSON binary -- the equivalent of the BYTEA column on
+  // Postgres, and for the same reason: Railway's filesystem does not survive a
+  // redeploy. Well inside the 16 MB BSON document limit at 8 MB per file.
+  const NewsAttachment = model('NewsAttachment', new Schema({
+    id: { type: String, unique: true },
+    newsId: { type: String, index: true },
+    name: { type: String, default: '' },
+    mimeType: String,
+    byteSize: { type: Number, default: 0 },
+    sha256: { type: String, default: '' },
+    content: Buffer,
+    createdAt: String,
+  }, opts));
 
   // Opaque bearer sessions for the client PWA, mirroring StaffSession.
   const ClientSession = model('ClientSession', new Schema({
@@ -320,7 +335,7 @@ async function init() {
   departureSubSchema.index({ routeId: 1, date: 1 });
   const DepartureSubscription = model('DepartureSubscription', departureSubSchema);
 
-  models = { Meta, Location, User, Voucher, News, Press, Transport, Category, Team, Room, Settings, Tab, Audit, PushSubscription, VoucherLog, StaffAccount, StaffSession, VenueQuota, Matchday, ClientProfile, ClientSession, ProfileCorrection, Match, SeatingInventory, SeatingBooking, VappQuota, VappRequest, TrainingSession, DepartureSubscription };
+  models = { Meta, Location, User, Voucher, News, Press, Transport, Category, Team, Room, Settings, Tab, Audit, PushSubscription, VoucherLog, StaffAccount, StaffSession, VenueQuota, Matchday, NewsAttachment, ClientProfile, ClientSession, ProfileCorrection, Match, SeatingInventory, SeatingBooking, VappQuota, VappRequest, TrainingSession, DepartureSubscription };
 
   // Ensure indexes (incl. the unique voucher constraint) are built.
   await Promise.all(Object.values(models).map((m) => m.init()));
@@ -527,7 +542,10 @@ async function updateNews(id, fields) {
 
 async function deleteNews(id) {
   const r = await models.News.deleteOne({ id });
-  return r.deletedCount > 0;
+  if (!r.deletedCount) return false;
+  // Matches the ON DELETE CASCADE that Postgres gets from the foreign key.
+  await models.NewsAttachment.deleteMany({ newsId: id });
+  return true;
 }
 
 // ---- press conferences ------------------------------------------------------
@@ -563,7 +581,7 @@ async function createTransport(item) {
 }
 
 async function updateTransport(id, fields) {
-  const allowed = pick(fields, ['route', 'type', 'from', 'to', 'frequency', 'firstDeparture', 'lastDeparture', 'duration', 'notes', 'translations']);
+  const allowed = pick(fields, ['route', 'type', 'from', 'to', 'frequency', 'firstDeparture', 'lastDeparture', 'duration', 'notes', 'translations', 'departures']);
   return strip(await models.Transport.findOneAndUpdate({ id }, { $set: allowed }, { new: true }).lean());
 }
 
@@ -988,6 +1006,80 @@ async function getClientProfileByAcr(accreditationNumber) {
 }
 
 // ---- profile correction requests -------------------------------------------
+
+// ---- news document attachments ---------------------------------------------
+
+/** Metadata only — never the bytes, which are read one at a time on download. */
+function attachmentMeta(r) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    newsId: r.newsId,
+    name: r.name || '',
+    mimeType: r.mimeType,
+    byteSize: Number(r.byteSize || 0),
+    sha256: r.sha256 || '',
+    createdAt: r.createdAt,
+  };
+}
+
+async function putNewsAttachment(a) {
+  const att = a || {};
+  // Mongo has no foreign keys, so the reference to news is checked here.
+  const article = await models.News.findOne({ id: att.newsId }).lean();
+  if (!article) fail('NEWS_NOT_FOUND');
+  const content = Buffer.isBuffer(att.content) ? att.content : Buffer.from(att.content || '');
+  const row = {
+    id: att.id || rid('ATT'),
+    newsId: att.newsId,
+    name: att.name || '',
+    mimeType: att.mimeType,
+    byteSize: Number(att.byteSize || content.length),
+    sha256: att.sha256 || '',
+    content,
+    createdAt: new Date().toISOString(),
+  };
+  await models.NewsAttachment.create(row);
+  return attachmentMeta(row);
+}
+
+async function getNewsAttachment(id) {
+  const doc = await models.NewsAttachment.findOne({ id }).lean();
+  if (!doc) return null;
+  return { ...attachmentMeta(doc), content: Buffer.isBuffer(doc.content) ? doc.content : Buffer.from(doc.content || '') };
+}
+
+async function listNewsAttachments(newsId) {
+  // Projection matters here: without it every list would drag the file bytes
+  // of every attachment across the wire.
+  const docs = await models.NewsAttachment.find({ newsId })
+    .select('-content')
+    .sort({ createdAt: 1, name: 1 })
+    .lean();
+  return docs.map(attachmentMeta);
+}
+
+async function deleteNewsAttachment(id) {
+  const r = await models.NewsAttachment.deleteOne({ id });
+  return r.deletedCount > 0;
+}
+
+async function deleteNewsAttachmentsForNews(newsId) {
+  const r = await models.NewsAttachment.deleteMany({ newsId });
+  return r.deletedCount || 0;
+}
+
+// ---- shuttle route status ---------------------------------------------------
+
+async function setTransportStatus(id, patch) {
+  const p = patch || {};
+  const doc = await models.Transport.findOneAndUpdate(
+    { id },
+    { $set: { status: p.status, statusNote: p.statusNote || '', statusUpdatedAt: new Date().toISOString() } },
+    { new: true }
+  ).lean();
+  return doc ? strip(doc) : null;
+}
 
 // ---- client sessions --------------------------------------------------------
 
@@ -1599,6 +1691,12 @@ module.exports = {
   createNews,
   updateNews,
   deleteNews,
+  putNewsAttachment,
+  getNewsAttachment,
+  listNewsAttachments,
+  deleteNewsAttachment,
+  deleteNewsAttachmentsForNews,
+  setTransportStatus,
   listPress,
   createPress,
   updatePress,

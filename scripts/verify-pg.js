@@ -73,7 +73,7 @@ function section(t) { console.log(''); console.log('== ' + t); }
     'client_profiles', 'profile_correction_requests', 'matches',
     'seating_ppp_inventory', 'seating_ppp_bookings', 'vapp_match_quotas',
     'vapp_requests', 'training_sessions', 'shuttle_departure_subscriptions',
-    'client_sessions',
+    'client_sessions', 'news_attachments',
   ];
   for (const t of HUB_TABLES) ok('table ' + t + ' exists', tables.includes(t));
 
@@ -584,6 +584,112 @@ function section(t) { console.log(''); console.log('== ' + t); }
     'SELECT COUNT(*)::int n FROM shuttle_departure_subscriptions WHERE push_endpoint=$1', [EP2])).rows[0].n;
   eq('deleting a push subscription cascades its departure tracking away', [beforeCascade, afterCascade], [1, 0]);
 
+  // -- news documents (35-39): the bytea round-trip
+  // The whole point of storing documents in Postgres is that Railway's
+  // filesystem does not survive a redeploy. So what matters here is that the
+  // bytes come back byte-identical, and that nothing outlives its article.
+  const PDF = Buffer.concat([
+    Buffer.from('%PDF-1.7\n'),
+    // Deliberately includes a NUL and a high byte: a column or a driver that
+    // treated this as text would mangle exactly these.
+    Buffer.from([0x00, 0xff, 0x80, 0x0a]),
+    Buffer.from('%%EOF'),
+  ]);
+  const article = await store.createNews({
+    id: 'NW-VERIFY', title: 'Verification update', body: 'body', category: 'Announcement',
+    pinned: false, timestamp: new Date().toISOString(), attachments: [], translations: {},
+  });
+  ok('a news item exists to attach documents to', !!article && !!article.id);
+
+  const orphanAtt = await codeOf(() => store.putNewsAttachment({
+    newsId: 'NW-NOPE', name: 'ghost.pdf', mimeType: 'application/pdf',
+    byteSize: PDF.length, sha256: 'x', content: PDF,
+  }));
+  console.log('  attaching to an unknown news id -> threw=' + orphanAtt.threw + ' code=' + orphanAtt.code);
+  ok('the news_id FK is enforced by Postgres', orphanAtt.threw === true);
+  eq('...and surfaces as NEWS_NOT_FOUND', orphanAtt.code, 'NEWS_NOT_FOUND');
+
+  const meta = await call('putNewsAttachment', {
+    newsId: article.id, name: 'Match notes.pdf', mimeType: 'application/pdf',
+    byteSize: PDF.length, sha256: 'abc123', content: PDF,
+  });
+  ok('putNewsAttachment stores the row and returns metadata', !!meta && !!meta.id, meta);
+  eq('...with the size and checksum it was given', [meta.byteSize, meta.sha256], [PDF.length, 'abc123']);
+  eq('the metadata carries no bytes', meta.content, undefined);
+
+  const back = await call('getNewsAttachment', meta.id);
+  ok('getNewsAttachment returns a Buffer', Buffer.isBuffer(back && back.content), typeof (back && back.content));
+  eq('the bytes survive the round trip through bytea exactly', back.content.equals(PDF), true);
+  eq('...including the NUL and the high bytes', [...back.content.subarray(9, 13)], [0x00, 0xff, 0x80, 0x0a]);
+  eq('an unknown attachment id is null', await store.getNewsAttachment('ATT-nope'), null);
+
+  const second = await store.putNewsAttachment({
+    newsId: article.id, name: 'Appendix.docx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    byteSize: 4, sha256: 'def456', content: Buffer.from([0x50, 0x4b, 0x03, 0x04]),
+  });
+  const listed = await call('listNewsAttachments', article.id);
+  eq('listNewsAttachments returns both, oldest first', listed.map((a) => a.name),
+    ['Match notes.pdf', 'Appendix.docx']);
+  eq('a list never drags the bytes along', listed.filter((a) => a.content !== undefined).length, 0);
+  eq('listNewsAttachments on another article is empty',
+    (await store.listNewsAttachments('NW-OTHER')).length, 0);
+
+  eq('deleteNewsAttachment reports a hit', await call('deleteNewsAttachment', second.id), true);
+  eq('...and a second delete reports a miss', await store.deleteNewsAttachment(second.id), false);
+  eq('...leaving the other one alone', (await store.listNewsAttachments(article.id)).length, 1);
+
+  // deleteNews has to take the bytes with it. On Postgres that is the FK's
+  // ON DELETE CASCADE rather than application code, so this proves the DDL.
+  await store.deleteNews(article.id);
+  eq('deleting a news item cascades its stored documents away',
+    (await db.query('SELECT COUNT(*)::int n FROM news_attachments WHERE news_id=$1', [article.id])).rows[0].n, 0);
+
+  // deleteNewsAttachmentsForNews is what the file and Mongo adapters use in
+  // place of the cascade; it still has to work here, for a caller that clears
+  // an article's documents without deleting the article.
+  const keep = await store.createNews({
+    id: 'NW-VERIFY-2', title: 'Second update', body: '', category: 'Announcement',
+    pinned: false, timestamp: new Date().toISOString(), attachments: [], translations: {},
+  });
+  for (const n of ['a.pdf', 'b.pdf']) {
+    await store.putNewsAttachment({
+      newsId: keep.id, name: n, mimeType: 'application/pdf', byteSize: 5, sha256: '', content: PDF,
+    });
+  }
+  eq('deleteNewsAttachmentsForNews returns how many it removed',
+    await call('deleteNewsAttachmentsForNews', keep.id), 2);
+  eq('...and on an article with none it removes nothing',
+    await store.deleteNewsAttachmentsForNews(keep.id), 0);
+
+  // -- shuttle service status + timetable (40-41)
+  const shuttle = await store.createTransport({
+    id: 'TR-VERIFY', route: 'MMC ⇄ Stadium 1', type: 'Stadium', from: 'MMC', to: 'Stadium 1',
+    frequency: 'every 20 min', firstDeparture: '07:00', lastDeparture: '23:00',
+    duration: '25 min', notes: '', translations: {},
+    departures: [{ id: 'DEP-0830', time: '08:30', note: '' }, { id: 'DEP-0900', time: '09:00', note: '' }],
+  });
+  const reread = (await store.listTransport()).find((r) => r.id === shuttle.id);
+  eq('a new route defaults to ON_TIME with no note',
+    [reread.status, reread.statusNote, reread.statusUpdatedAt], ['ON_TIME', '', null]);
+  eq('the timetable round-trips through the departures JSON',
+    reread.departures.map((d) => d.id), ['DEP-0830', 'DEP-0900']);
+
+  const delayed = await call('setTransportStatus', shuttle.id, { status: 'DELAYED', statusNote: 'road closure' });
+  eq('setTransportStatus records the status and the note',
+    [delayed.status, delayed.statusNote], ['DELAYED', 'road closure']);
+  ok('...and stamps when it changed', !!delayed.statusUpdatedAt, delayed.statusUpdatedAt);
+  eq('...without disturbing the timetable', delayed.departures.map((d) => d.time), ['08:30', '09:00']);
+  eq('setTransportStatus on a missing route is null',
+    await store.setTransportStatus('TR-nope', { status: 'ON_TIME' }), null);
+
+  const cleared = await store.setTransportStatus(shuttle.id, { status: 'ON_TIME' });
+  eq('clearing the status drops the stale note', [cleared.status, cleared.statusNote], ['ON_TIME', '']);
+
+  const viaUpdate = await store.updateTransport(shuttle.id, { departures: [{ id: 'DEP-1000', time: '10:00' }] });
+  eq('updateTransport replaces the timetable', viaUpdate.departures.map((d) => d.id), ['DEP-1000']);
+  eq('...and leaves the service status where it was', viaUpdate.status, 'ON_TIME');
+
   // Deleting a match must cascade inventory and bookings.
   await db.query('DELETE FROM matches WHERE id = $1', [matchB.id]);
   eq('deleting a match cascades its inventory and bookings away',
@@ -607,6 +713,8 @@ function section(t) { console.log(''); console.log('== ' + t); }
     'upsertDepartureSubscription', 'deleteDepartureSubscription',
     'listDepartureSubscriptionsByEndpoint', 'listSubscriptionsForRoute',
     'listDueDepartureSubscriptions', 'markDepartureSubscriptionNotified',
+    'putNewsAttachment', 'getNewsAttachment', 'listNewsAttachments',
+    'deleteNewsAttachment', 'deleteNewsAttachmentsForNews', 'setTransportStatus',
   ];
   const missed = HUB_METHODS.filter((m) => !called.has(m));
   eq('all ' + HUB_METHODS.length + ' hub + session methods were exercised', missed, []);

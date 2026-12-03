@@ -282,6 +282,10 @@ async function deleteNews(id) {
   const before = data.news.length;
   data.news = data.news.filter((n) => n.id !== id);
   if (data.news.length === before) return false;
+  // Postgres does this with ON DELETE CASCADE on news_attachments.news_id.
+  // Here and on Mongo it has to be explicit, or the stored bytes would outlive
+  // the article that was the only reason to keep them.
+  data.newsAttachments = (data.newsAttachments || []).filter((r) => r.newsId !== id);
   persist();
   return true;
 }
@@ -316,14 +320,21 @@ async function deletePress(id) {
 
 // ---- transport --------------------------------------------------------------
 
+/** Defaults for the service-status and timetable columns, so a row written
+ *  before those existed still reads like one written after. */
+function transportRow(t) {
+  return { status: 'ON_TIME', statusNote: '', statusUpdatedAt: null, departures: [], ...t };
+}
+
 async function listTransport() {
-  return data.transport.slice();
+  return data.transport.map(transportRow);
 }
 
 async function createTransport(item) {
-  data.transport.push(item);
+  const row = transportRow(item);
+  data.transport.push(row);
   persist();
-  return item;
+  return row;
 }
 
 async function updateTransport(id, fields) {
@@ -871,6 +882,88 @@ async function getClientProfileByAcr(accreditationNumber) {
 }
 
 // ---- profile correction requests -------------------------------------------
+
+// ---- news document attachments ---------------------------------------------
+
+// The data file is JSON, so bytes are held base64-encoded and decoded on read.
+// Callers see a Buffer either way, which is what keeps the three backends
+// interchangeable to the routes above.
+
+function attachmentMeta(r) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    newsId: r.newsId,
+    name: r.name || '',
+    mimeType: r.mimeType,
+    byteSize: Number(r.byteSize || 0),
+    sha256: r.sha256 || '',
+    createdAt: r.createdAt,
+  };
+}
+
+async function putNewsAttachment(a) {
+  const att = a || {};
+  // Mirrors the FK to news(id) on Postgres.
+  if (!coll('news').some((n) => n.id === att.newsId)) fail('NEWS_NOT_FOUND');
+  if (!data.newsAttachments) data.newsAttachments = [];
+  const content = Buffer.isBuffer(att.content) ? att.content : Buffer.from(att.content || '');
+  const row = {
+    id: att.id || rid('ATT'),
+    newsId: att.newsId,
+    name: att.name || '',
+    mimeType: att.mimeType,
+    byteSize: Number(att.byteSize || content.length),
+    sha256: att.sha256 || '',
+    contentBase64: content.toString('base64'),
+    createdAt: new Date().toISOString(),
+  };
+  data.newsAttachments.push(row);
+  persist();
+  return attachmentMeta(row);
+}
+
+async function getNewsAttachment(id) {
+  const row = (data.newsAttachments || []).find((r) => r.id === id);
+  if (!row) return null;
+  return { ...attachmentMeta(row), content: Buffer.from(row.contentBase64 || '', 'base64') };
+}
+
+async function listNewsAttachments(newsId) {
+  return (data.newsAttachments || [])
+    .filter((r) => r.newsId === newsId)
+    .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)) || String(a.name).localeCompare(String(b.name)))
+    .map(attachmentMeta);
+}
+
+async function deleteNewsAttachment(id) {
+  const before = (data.newsAttachments || []).length;
+  data.newsAttachments = (data.newsAttachments || []).filter((r) => r.id !== id);
+  if (data.newsAttachments.length === before) return false;
+  persist();
+  return true;
+}
+
+async function deleteNewsAttachmentsForNews(newsId) {
+  const before = (data.newsAttachments || []).length;
+  data.newsAttachments = (data.newsAttachments || []).filter((r) => r.newsId !== newsId);
+  const removed = before - data.newsAttachments.length;
+  if (removed) persist();
+  return removed;
+}
+
+// ---- shuttle route status ---------------------------------------------------
+
+async function setTransportStatus(id, patch) {
+  const p = patch || {};
+  const row = coll('transport').find((r) => r.id === id);
+  if (!row) return null;
+  row.status = p.status;
+  row.statusNote = p.statusNote || '';
+  row.statusUpdatedAt = new Date().toISOString();
+  persist();
+  return row;
+}
 
 // ---- client sessions --------------------------------------------------------
 
@@ -1563,6 +1656,12 @@ module.exports = {
   createNews,
   updateNews,
   deleteNews,
+  putNewsAttachment,
+  getNewsAttachment,
+  listNewsAttachments,
+  deleteNewsAttachment,
+  deleteNewsAttachmentsForNews,
+  setTransportStatus,
   listPress,
   createPress,
   updatePress,

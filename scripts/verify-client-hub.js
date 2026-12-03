@@ -9,6 +9,10 @@
  * correction requests through desk and admin approval, match and inventory
  * setup, bookings with every eligibility gate, and VAPPs with their quota.
  *
+ * It then walks Milestone 4: news document upload and download with the
+ * magic-byte checks, the training schedule, and shuttle departure tracking
+ * with its service-status push.
+ *
  * Run it with: npm run test:hub
  *
  * It asserts the HTTP contract -- status codes and domain codes -- which is
@@ -26,6 +30,17 @@ const PORT = process.env.HUB_PORT || '4123';
 const BASE = `http://127.0.0.1:${PORT}`;
 const ADMIN_KEY = 'hub-verify-admin';
 const VOLUNTEER_KEY = 'hub-verify-volunteer';
+const EDITOR_KEY = 'hub-verify-editor';
+
+// Real VAPID keys, generated per run: without them /api/push/subscribe answers
+// 503 and the whole departure-tracking surface would go untested. The
+// subscription endpoints point at a closed local port, so every send fails
+// immediately — which is the interesting case anyway, since it proves a push
+// failure never costs the editor their edit.
+const VAPID = require(path.join(ROOT, 'node_modules', 'web-push')).generateVAPIDKeys();
+// https, because /api/push/subscribe only accepts https endpoints — which is
+// right, since a real push service never speaks anything else.
+const DEAD_PUSH = 'https://127.0.0.1:4199/push/';
 
 const DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'mediahub-hub-'));
 const DATA_FILE = path.join(DATA_DIR, 'data.json');
@@ -52,10 +67,11 @@ function eq(label, actual, expected) {
 function section(t) { console.log(''); console.log('== ' + t); }
 
 /** One request. Returns { status, body } -- never throws on a non-2xx. */
-async function call(method, pathname, { body, admin, volunteer, client } = {}) {
+async function call(method, pathname, { body, admin, volunteer, editor, client } = {}) {
   const headers = { 'content-type': 'application/json' };
   if (admin) headers['x-admin-key'] = ADMIN_KEY;
   if (volunteer) headers['x-volunteer-key'] = VOLUNTEER_KEY;
+  if (editor) headers['x-editor-key'] = EDITOR_KEY;
   if (client) headers['x-client-token'] = client;
   const res = await fetch(BASE + pathname, {
     method,
@@ -75,6 +91,37 @@ const DEL = (p, o) => call('DELETE', p, o);
 /** status + the domain code, which is the pair every client branches on. */
 const sig = (r) => [r.status, (r.body && r.body.code) || null];
 
+/** A raw GET: bytes and headers rather than JSON, for a document download. */
+async function rawGet(pathname) {
+  const res = await fetch(BASE + pathname);
+  const buffer = Buffer.from(await res.arrayBuffer());
+  const headers = {};
+  res.headers.forEach((v, k) => { headers[k] = v; });
+  return { status: res.status, headers, buffer };
+}
+
+// Document fixtures. Only the leading bytes matter to the validator, plus the
+// Word document part that tells a .docx from any other zip.
+const PDF_BYTES = Buffer.concat([
+  Buffer.from('%PDF-1.7\n'),
+  Buffer.from([0x00, 0xff, 0x80]), // a NUL and high bytes, to prove binary safety
+  Buffer.from('\n%%EOF'),
+]);
+const DOC_BYTES = Buffer.concat([
+  Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]),
+  Buffer.alloc(32, 0),
+]);
+const DOCX_BYTES = Buffer.concat([
+  Buffer.from([0x50, 0x4b, 0x03, 0x04]),
+  Buffer.from('....word/document.xml....', 'latin1'),
+]);
+const ZIP_BYTES = Buffer.concat([
+  Buffer.from([0x50, 0x4b, 0x03, 0x04]),
+  Buffer.from('....xl/workbook.xml....', 'latin1'),
+]);
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const b64 = (buf) => Buffer.from(buf).toString('base64');
+
 const child = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
   cwd: ROOT,
   env: {
@@ -84,6 +131,10 @@ const child = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
     DATABASE_URL: '',
     ADMIN_KEY,
     VOLUNTEER_KEY,
+    EDITOR_KEY,
+    VAPID_PUBLIC_KEY: VAPID.publicKey,
+    VAPID_PRIVATE_KEY: VAPID.privateKey,
+    VAPID_SUBJECT: 'mailto:verify@example.test',
   },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
@@ -515,6 +566,319 @@ async function waitForServer() {
     (await POST('/api/vapps', { matchId: MATCH, parkingZoneCode: 'P1' }, { client: T2 })).status, 201);
   eq('a client sees only their own permits',
     (await GET('/api/vapps', { client: T1 })).body.vapps.every((v) => v.accreditationNumber === ACR_1), true);
+
+  // -------------------------------------------------------------------------
+  section('news documents (PDF / Word)');
+
+  const article = await POST('/api/news', {
+    title: 'Matchday media note', body: 'Please collect bibs by 17:00.', category: 'Announcement',
+  }, { admin: true });
+  eq('an editor publishes a news item', article.status, 201);
+  const NEWS = article.body.id;
+
+  eq('uploading a document needs a key', (await POST(`/api/news/${NEWS}/attachments`, {
+    name: 'notes.pdf', type: 'application/pdf', dataBase64: b64(PDF_BYTES),
+  })).status, 401);
+
+  const up = await POST(`/api/news/${NEWS}/attachments`, {
+    name: 'Match notes.pdf', type: 'application/pdf', dataBase64: b64(PDF_BYTES),
+  }, { editor: true });
+  eq('the editor key uploads a PDF', up.status, 201);
+  eq('...and gets back metadata with a download URL, not the bytes',
+    [up.body.kind, up.body.name, up.body.type, up.body.size, up.body.content],
+    ['document', 'Match notes.pdf', 'application/pdf', PDF_BYTES.length, undefined]);
+  eq('...whose URL is built from the article and the attachment id',
+    up.body.url, `/api/news/${NEWS}/attachments/${up.body.id}`);
+  const ATT = up.body.id;
+
+  const dl = await rawGet(up.body.url);
+  eq('the document downloads', dl.status, 200);
+  eq('...with the right content type and length',
+    [dl.headers['content-type'], Number(dl.headers['content-length'])],
+    ['application/pdf', PDF_BYTES.length]);
+  eq('...byte for byte, binary included', dl.buffer.equals(PDF_BYTES), true);
+  ok('...named in the Content-Disposition, twice over',
+    /filename="Match notes\.pdf"/.test(dl.headers['content-disposition'] || '')
+    && /filename\*=UTF-8''Match%20notes\.pdf/.test(dl.headers['content-disposition'] || ''),
+    dl.headers['content-disposition']);
+  ok('...and a PDF opens inline', /^inline;/.test(dl.headers['content-disposition'] || ''));
+  eq('...with sniffing turned off', dl.headers['x-content-type-options'], 'nosniff');
+  ok('...and an ETag from the checksum', !!dl.headers.etag, dl.headers.etag);
+  ok('?download=1 forces a download instead',
+    /^attachment;/.test((await rawGet(up.body.url + '?download=1')).headers['content-disposition'] || ''));
+
+  eq('the URL cannot be rewritten to another article\'s documents',
+    (await rawGet(`/api/news/NW-SOMEONE-ELSE/attachments/${ATT}`)).status, 404);
+  eq('an unknown attachment id is not found',
+    (await rawGet(`/api/news/${NEWS}/attachments/ATT-GHOST`)).status, 404);
+
+  const feed = await GET('/api/news');
+  const inFeed = feed.body.find((n) => n.id === NEWS);
+  eq('the feed carries the document entry, so the client needs no second call',
+    inFeed.attachments.map((a) => [a.kind, a.id, a.url]), [['document', ATT, up.body.url]]);
+
+  // Saving the article by posting the feed back must not disturb the documents.
+  const echoed = await PUT(`/api/news/${NEWS}`, {
+    title: 'Matchday media note (updated)', attachments: inFeed.attachments,
+  }, { editor: true });
+  eq('echoing the feed back on save is harmless', echoed.status, 200);
+  eq('...and the document survives it',
+    echoed.body.attachments.map((a) => a.id), [ATT]);
+
+  // The stored rows are the authority, so a forged entry cannot take hold.
+  const forged = await PUT(`/api/news/${NEWS}`, {
+    attachments: [
+      { kind: 'document', id: 'ATT-FORGED', name: 'payroll.pdf', type: 'application/pdf',
+        url: 'https://evil.example.test/payroll.pdf' },
+    ],
+  }, { editor: true });
+  eq('a forged document entry is dropped, not stored',
+    forged.body.attachments.map((a) => [a.id, a.url]), [[ATT, up.body.url]]);
+
+  eq('a Word document named .pdf is refused',
+    sig(await POST(`/api/news/${NEWS}/attachments`, {
+      name: 'release.pdf', type: 'application/pdf', dataBase64: b64(DOCX_BYTES),
+    }, { editor: true })), [400, 'FILE_TYPE_MISMATCH']);
+  eq('a PDF named .docx is refused too',
+    sig(await POST(`/api/news/${NEWS}/attachments`, {
+      name: 'release.docx', type: DOCX_MIME, dataBase64: b64(PDF_BYTES),
+    }, { editor: true })), [400, 'FILE_TYPE_MISMATCH']);
+  eq('a plain zip cannot pass as a .docx',
+    sig(await POST(`/api/news/${NEWS}/attachments`, {
+      name: 'release.docx', type: DOCX_MIME, dataBase64: b64(ZIP_BYTES),
+    }, { editor: true })), [400, 'UNSUPPORTED_FILE_TYPE']);
+  eq('an image is not a document',
+    sig(await POST(`/api/news/${NEWS}/attachments`, {
+      name: 'photo.pdf', type: 'application/pdf',
+      dataBase64: b64(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+    }, { editor: true })), [400, 'UNSUPPORTED_FILE_TYPE']);
+  eq('an empty upload is refused',
+    sig(await POST(`/api/news/${NEWS}/attachments`, { name: 'a.pdf' }, { editor: true })),
+    [400, 'FILE_REQUIRED']);
+  eq('attaching to an unknown article is not found',
+    sig(await POST('/api/news/NW-GHOST/attachments', {
+      name: 'a.pdf', type: 'application/pdf', dataBase64: b64(PDF_BYTES),
+    }, { editor: true })), [404, 'NEWS_NOT_FOUND']);
+
+  const legacyDoc = await POST(`/api/news/${NEWS}/attachments`, {
+    name: 'Appendix.doc', type: 'application/msword', dataBase64: b64(DOC_BYTES),
+  }, { editor: true });
+  eq('a legacy .doc is accepted', legacyDoc.status, 201);
+  ok('...and downloads as an attachment, since there is nothing to open it inline',
+    /^attachment;/.test((await rawGet(legacyDoc.body.url)).headers['content-disposition'] || ''));
+
+  eq('both documents are listed', (await GET(`/api/news/${NEWS}/attachments`)).body.map((a) => a.name),
+    ['Match notes.pdf', 'Appendix.doc']);
+
+  // Fill the remaining slots and confirm the cap.
+  for (let i = 0; i < 4; i += 1) {
+    await POST(`/api/news/${NEWS}/attachments`, {
+      name: `Extra ${i}.pdf`, type: 'application/pdf', dataBase64: b64(PDF_BYTES),
+    }, { editor: true });
+  }
+  eq('a seventh document is refused',
+    sig(await POST(`/api/news/${NEWS}/attachments`, {
+      name: 'Too many.pdf', type: 'application/pdf', dataBase64: b64(PDF_BYTES),
+    }, { editor: true })), [400, 'TOO_MANY_ATTACHMENTS']);
+
+  eq('deleting a document needs a key',
+    (await DEL(`/api/news/${NEWS}/attachments/${legacyDoc.body.id}`)).status, 401);
+  eq('the editor deletes one', (await DEL(`/api/news/${NEWS}/attachments/${legacyDoc.body.id}`, { editor: true })).status, 200);
+  eq('...and it is gone from the download URL',
+    (await rawGet(legacyDoc.body.url)).status, 404);
+  eq('...and from the feed entry',
+    (await GET('/api/news')).body.find((n) => n.id === NEWS).attachments.some((a) => a.id === legacyDoc.body.id),
+    false);
+  eq('deleting it twice is a miss',
+    (await DEL(`/api/news/${NEWS}/attachments/${legacyDoc.body.id}`, { editor: true })).status, 404);
+
+  // Deleting the article has to take its stored bytes with it.
+  eq('the article is deleted', (await DEL(`/api/news/${NEWS}`, { admin: true })).status, 200);
+  eq('...and its documents are no longer downloadable', (await rawGet(up.body.url)).status, 404);
+
+  // -------------------------------------------------------------------------
+  section('training schedule');
+
+  const trainingVenue = await POST('/api/locations',
+    { name: 'Training Site A', type: 'Training', zone: 'North' }, { admin: true });
+  eq('a training site is created', trainingVenue.status, 201);
+  const TRAIN_VENUE = trainingVenue.body.id;
+
+  eq('the schedule is public to read', (await GET('/api/training-schedule')).status, 200);
+  eq('writing to it needs a key',
+    (await POST('/api/training-schedule', { date: '2027-01-11', teamName: 'KSA', locationId: TRAIN_VENUE })).status,
+    401);
+
+  const base = { date: '2027-01-11', startTime: '09:00', endTime: '10:30', teamName: 'KSA', locationId: TRAIN_VENUE };
+  eq('a bad date is refused', (await POST('/api/training-schedule', { ...base, date: '11/01/2027' }, { editor: true })).status, 400);
+  eq('a bad clock time is refused', (await POST('/api/training-schedule', { ...base, startTime: '9am' }, { editor: true })).status, 400);
+  eq('an end before the start is refused', (await POST('/api/training-schedule', { ...base, endTime: '08:00' }, { editor: true })).status, 400);
+  eq('a nameless team is refused', (await POST('/api/training-schedule', { ...base, teamName: '' }, { editor: true })).status, 400);
+  eq('an unknown access type is refused', (await POST('/api/training-schedule', { ...base, accessType: 'SOMETIMES' }, { editor: true })).status, 400);
+  eq('an unknown venue is refused', (await POST('/api/training-schedule', { ...base, locationId: 'VEN-GHOST' }, { editor: true })).status, 400);
+  eq('a stadium is not a training site',
+    (await POST('/api/training-schedule', { ...base, locationId: venueId }, { editor: true })).status, 400);
+
+  const session1 = await POST('/api/training-schedule',
+    { ...base, accessType: 'FIRST_15_MIN', notes: 'closed after 15 minutes' }, { editor: true });
+  eq('a valid session is created', session1.status, 201);
+  eq('...with the access type it was given', session1.body.accessType, 'FIRST_15_MIN');
+  eq('...and defaults to SCHEDULED', session1.body.status, 'SCHEDULED');
+  const SESSION = session1.body.id;
+
+  await POST('/api/training-schedule',
+    { date: '2027-01-11', startTime: '14:00', teamName: 'JPN', locationId: TRAIN_VENUE }, { editor: true });
+  await POST('/api/training-schedule',
+    { date: '2027-01-12', startTime: '09:00', teamName: 'KSA', locationId: TRAIN_VENUE }, { editor: true });
+
+  eq('the schedule is ordered by date then time',
+    (await GET('/api/training-schedule')).body.map((s) => [s.date, s.startTime]),
+    [['2027-01-11', '09:00'], ['2027-01-11', '14:00'], ['2027-01-12', '09:00']]);
+  eq('?date narrows it to one day',
+    (await GET('/api/training-schedule?date=2027-01-12')).body.map((s) => s.teamName), ['KSA']);
+  eq('?team narrows it to one team',
+    (await GET('/api/training-schedule?team=JPN')).body.map((s) => s.date), ['2027-01-11']);
+  eq('?locationId narrows it to one site',
+    (await GET(`/api/training-schedule?locationId=${TRAIN_VENUE}`)).body.length, 3);
+  eq('a malformed ?date is refused rather than ignored',
+    (await GET('/api/training-schedule?date=tomorrow')).status, 400);
+
+  const moved = await PUT(`/api/training-schedule/${SESSION}`,
+    { status: 'MOVED', notes: 'moved to pitch 2' }, { editor: true });
+  eq('a partial save patches what it names', [moved.body.status, moved.body.notes], ['MOVED', 'moved to pitch 2']);
+  eq('...and leaves the rest of the row alone',
+    [moved.body.teamName, moved.body.startTime, moved.body.accessType], ['KSA', '09:00', 'FIRST_15_MIN']);
+  eq('a partial save is still validated as a whole',
+    (await PUT(`/api/training-schedule/${SESSION}`, { endTime: '08:00' }, { editor: true })).status, 400);
+  eq('an unknown session is not found',
+    (await PUT('/api/training-schedule/TRS-GHOST', { status: 'CANCELLED' }, { editor: true })).status, 404);
+
+  eq('a session is deleted', (await DEL(`/api/training-schedule/${SESSION}`, { editor: true })).status, 200);
+  eq('...and deleting it twice is a miss', (await DEL(`/api/training-schedule/${SESSION}`, { editor: true })).status, 404);
+
+  // -------------------------------------------------------------------------
+  section('shuttle timetable, departure tracking and service status');
+
+  eq('a departure with a bad time is refused', (await POST('/api/transport', {
+    route: 'MMC ⇄ Stadium', to: 'Stadium', departures: [{ time: 'half eight' }],
+  }, { editor: true })).status, 400);
+  eq('two departures with the same id are refused', (await POST('/api/transport', {
+    route: 'MMC ⇄ Stadium', to: 'Stadium',
+    departures: [{ id: 'D1', time: '08:30' }, { id: 'D1', time: '09:00' }],
+  }, { editor: true })).status, 400);
+
+  const shuttle = await POST('/api/transport', {
+    route: 'MMC ⇄ Stadium 1', type: 'Stadium', from: 'MMC', to: 'Stadium 1',
+    departures: [{ time: '09:00' }, { time: '08:30', note: 'extra bus' }],
+  }, { editor: true });
+  eq('a route with a timetable is created', shuttle.status, 201);
+  eq('...sorted by time, with ids derived from it',
+    shuttle.body.departures.map((d) => [d.id, d.time]), [['DEP-0830', '08:30'], ['DEP-0900', '09:00']]);
+  eq('...and starts on time', [shuttle.body.status, shuttle.body.statusNote], ['ON_TIME', '']);
+  const ROUTE = shuttle.body.id;
+  const DEP = 'DEP-0830';
+
+  eq('tracking needs a push endpoint',
+    (await POST('/api/transport/subscriptions', { routeId: ROUTE, departureId: DEP })).status, 400);
+  eq('an unregistered browser cannot track a departure',
+    sig(await POST('/api/transport/subscriptions', {
+      endpoint: DEAD_PUSH + 'ghost', routeId: ROUTE, departureId: DEP, date: '2027-01-11',
+    })), [400, 'UNKNOWN_PUSH_ENDPOINT']);
+
+  const EP1 = DEAD_PUSH + 'aaa';
+  const EP2 = DEAD_PUSH + 'bbb';
+  for (const endpoint of [EP1, EP2]) {
+    const sub = await POST('/api/push/subscribe', { endpoint, keys: { p256dh: 'k', auth: 'a' } });
+    eq('a browser registers for push', sub.status, 201);
+  }
+
+  eq('an unknown route is not found',
+    (await POST('/api/transport/subscriptions', { endpoint: EP1, routeId: 'TR-GHOST', departureId: DEP })).status, 404);
+  eq('a departure that is not on the timetable is refused',
+    sig(await POST('/api/transport/subscriptions', { endpoint: EP1, routeId: ROUTE, departureId: 'DEP-2359' })),
+    [404, 'DEPARTURE_NOT_FOUND']);
+  eq('a lead time outside 1-120 minutes is refused',
+    (await POST('/api/transport/subscriptions', {
+      endpoint: EP1, routeId: ROUTE, departureId: DEP, leadMinutes: 600,
+    })).status, 400);
+
+  const track = await POST('/api/transport/subscriptions', {
+    endpoint: EP1, routeId: ROUTE, departureId: DEP, date: '2027-01-11', leadMinutes: 20,
+  });
+  eq('a browser tracks a departure', track.status, 201);
+  eq('...recording the departure time from the timetable, not the request',
+    [track.body.departureTime, track.body.leadMinutes], ['08:30', 20]);
+
+  const retrack = await POST('/api/transport/subscriptions', {
+    endpoint: EP1, routeId: ROUTE, departureId: DEP, date: '2027-01-11', leadMinutes: 5,
+  });
+  eq('re-tracking the same departure updates in place', retrack.body.id, track.body.id);
+  eq('...with the new lead time', retrack.body.leadMinutes, 5);
+
+  const attributed = await POST('/api/transport/subscriptions', {
+    endpoint: EP2, routeId: ROUTE, departureId: 'DEP-0900', date: '2027-01-11',
+  }, { client: T2 });
+  eq('a signed-in client has their tracking attributed', attributed.body.accreditationNumber, ACR_2);
+  eq('...while an anonymous browser does not', track.body.accreditationNumber, null);
+
+  eq('a browser sees only its own tracking',
+    (await GET(`/api/transport/subscriptions?endpoint=${encodeURIComponent(EP1)}`)).body.map((s) => s.departureId),
+    [DEP]);
+  eq('...narrowed by date when asked',
+    (await GET(`/api/transport/subscriptions?endpoint=${encodeURIComponent(EP1)}&date=2027-01-12`)).body.length, 0);
+  eq('listing without an endpoint is refused', (await GET('/api/transport/subscriptions')).status, 400);
+
+  eq('untracking needs the endpoint', (await DEL(`/api/transport/subscriptions/${track.body.id}`)).status, 400);
+  eq('one browser cannot untrack another\'s departure',
+    (await DEL(`/api/transport/subscriptions/${attributed.body.id}?endpoint=${encodeURIComponent(EP1)}`)).status, 404);
+
+  // -- service status
+  eq('publishing a status needs a key',
+    (await POST(`/api/admin/transport/${ROUTE}/status`, { status: 'DELAYED' })).status, 401);
+  eq('an unknown status is refused',
+    (await POST(`/api/admin/transport/${ROUTE}/status`, { status: 'LATE-ISH' }, { editor: true })).status, 400);
+  eq('an unknown route is not found',
+    (await POST('/api/admin/transport/TR-GHOST/status', { status: 'DELAYED' }, { editor: true })).status, 404);
+
+  const delayed = await POST(`/api/admin/transport/${ROUTE}/status`,
+    { status: 'delayed', statusNote: 'Road closure on the ring road' }, { editor: true });
+  eq('a delay is published', delayed.status, 200);
+  eq('...with the status upper-cased and the note kept',
+    [delayed.body.status, delayed.body.statusNote], ['DELAYED', 'Road closure on the ring road']);
+  ok('...and stamped', !!delayed.body.statusUpdatedAt, delayed.body.statusUpdatedAt);
+  // Both subscriptions are for a future date, so only today's trackers are
+  // addressed — which here is none, and the edit still succeeds.
+  ok('...reporting what the push attempt did, without ever failing the edit',
+    delayed.body.push && typeof delayed.body.push.total === 'number', delayed.body.push);
+  eq('the public feed shows the delay',
+    (await GET('/api/transport')).body.find((r) => r.id === ROUTE).status, 'DELAYED');
+  eq('...and still shows the timetable',
+    (await GET('/api/transport')).body.find((r) => r.id === ROUTE).departures.length, 2);
+
+  // A tracker for today, so the push path really runs.
+  const todayTrack = await POST('/api/transport/subscriptions',
+    { endpoint: EP1, routeId: ROUTE, departureId: 'DEP-0900' });
+  eq('tracking defaults to today when no date is given', todayTrack.status, 201);
+  const cancelled = await POST(`/api/admin/transport/${ROUTE}/status`,
+    { status: 'CANCELLED', statusNote: 'No service' }, { editor: true });
+  eq('cancelling the route reaches today\'s tracker', cancelled.body.push.total, 1);
+  eq('...and the send fails against a closed port, which is reported not thrown',
+    [cancelled.body.push.sent, cancelled.body.push.failed], [0, 1]);
+  eq('publishing the same status again notifies nobody a second time',
+    (await POST(`/api/admin/transport/${ROUTE}/status`, { status: 'CANCELLED' }, { editor: true })).body.push.total, 0);
+  eq('...while a change does notify again',
+    (await POST(`/api/admin/transport/${ROUTE}/status`, { status: 'ON_TIME' }, { editor: true })).body.push.total, 1);
+
+  eq('a browser untracks its own departure',
+    (await DEL(`/api/transport/subscriptions/${todayTrack.body.id}?endpoint=${encodeURIComponent(EP1)}`)).status, 200);
+  eq('...and untracking it twice is a miss',
+    (await DEL(`/api/transport/subscriptions/${todayTrack.body.id}?endpoint=${encodeURIComponent(EP1)}`)).status, 404);
+
+  // Unsubscribing from push must take the tracking with it.
+  eq('a browser unsubscribes from push',
+    (await POST('/api/push/unsubscribe', { endpoint: EP1 })).status, 200);
+  eq('...and its departure tracking goes with it',
+    (await GET(`/api/transport/subscriptions?endpoint=${encodeURIComponent(EP1)}`)).body.length, 0);
 
   // -------------------------------------------------------------------------
   section('logout');

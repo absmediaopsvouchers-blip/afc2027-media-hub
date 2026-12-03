@@ -22,6 +22,7 @@ const os = require('os');
 const store = require('./src/store');
 const { router, ADMIN_KEY, VOLUNTEER_KEY, EDITOR_KEY, BROADCAST_KEY } = require('./src/routes');
 const { eventTimezone, todayInTz } = require('./src/time');
+const { sweepShuttleDepartures } = require('./src/shuttle');
 
 const PORT = process.env.PORT || 3000;
 const HOST = '0.0.0.0';
@@ -169,6 +170,17 @@ async function main() {
     store.expireStale(todayInTz()).catch((e) => console.error('[sweep]', e.message));
   }, 60 * 60 * 1000);
   if (sweep.unref) sweep.unref();
+
+  // Pre-departure shuttle alerts. A minute is the right granularity: the lead
+  // times editors offer are whole minutes, and anything slower would start
+  // firing alerts late.
+  const shuttleSweep = setInterval(() => {
+    sweepShuttleDepartures().catch((e) => console.error('[shuttle]', e.message));
+  }, 60 * 1000);
+  // unref'd, exactly like the voucher sweep: a background timer must never be
+  // the reason the process stays alive, or a test run and a clean shutdown
+  // would both hang on it.
+  if (shuttleSweep.unref) shuttleSweep.unref();
 
   app.listen(PORT, HOST, () => printBanner(PORT));
 }

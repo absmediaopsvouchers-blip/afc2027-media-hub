@@ -210,6 +210,30 @@ UPDATE client_profiles p
 -- accreditation number is plain TEXT rather than a foreign key, matching
 -- staff_sessions.staff_id: a session that outlives its profile simply fails the
 -- profile lookup in requireClient, and no profile delete can fail on it.
+-- News document attachments (PDF / Word). The bytes are a BYTEA column rather
+-- than a file on disk because Railway's container filesystem is ephemeral: a
+-- file written beside the app is gone after the next deploy, and every download
+-- would 404 from then on. news.attachments keeps the metadata list the feed
+-- serves; this table keeps the content.
+CREATE TABLE IF NOT EXISTS news_attachments (
+  id         TEXT PRIMARY KEY,
+  news_id    TEXT NOT NULL REFERENCES news(id) ON DELETE CASCADE,
+  name       TEXT NOT NULL DEFAULT '',
+  mime_type  TEXT NOT NULL,
+  byte_size  INTEGER NOT NULL DEFAULT 0,
+  sha256     TEXT NOT NULL DEFAULT '',
+  content    BYTEA NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_news_attachments_news ON news_attachments (news_id);
+
+-- Live operational state of a shuttle route, and the discrete departures a
+-- client can ask to be reminded about.
+ALTER TABLE transport ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'ON_TIME';
+ALTER TABLE transport ADD COLUMN IF NOT EXISTS status_note TEXT NOT NULL DEFAULT '';
+ALTER TABLE transport ADD COLUMN IF NOT EXISTS status_updated_at TIMESTAMPTZ;
+ALTER TABLE transport ADD COLUMN IF NOT EXISTS departures TEXT NOT NULL DEFAULT '[]';
+
 CREATE TABLE IF NOT EXISTS client_sessions (
   token                TEXT PRIMARY KEY,
   accreditation_number TEXT NOT NULL,

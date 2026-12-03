@@ -177,6 +177,14 @@ async function migrate() {
       notes           TEXT
     );
     ALTER TABLE transport ADD COLUMN IF NOT EXISTS translations TEXT NOT NULL DEFAULT '{}';
+    -- Live operational state of a shuttle route, and the discrete departures a
+    -- client can ask to be reminded about. first_departure / last_departure /
+    -- frequency above stay as the human-readable summary; departures is the
+    -- machine-readable list the sweeper and the subscriptions key on.
+    ALTER TABLE transport ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'ON_TIME';
+    ALTER TABLE transport ADD COLUMN IF NOT EXISTS status_note TEXT NOT NULL DEFAULT '';
+    ALTER TABLE transport ADD COLUMN IF NOT EXISTS status_updated_at TIMESTAMPTZ;
+    ALTER TABLE transport ADD COLUMN IF NOT EXISTS departures TEXT NOT NULL DEFAULT '[]';
     CREATE TABLE IF NOT EXISTS categories (
       id    TEXT PRIMARY KEY,
       name  TEXT NOT NULL,
@@ -328,6 +336,23 @@ async function migrateHubFeatures() {
     -- staff_sessions.staff_id: a session that outlives its profile simply
     -- fails the profile lookup in requireClient, which is what we want, and no
     -- profile delete can ever fail on a constraint.
+    -- News document attachments (PDF / Word). The bytes are a BYTEA column
+    -- rather than a file on disk because Railway's container filesystem is
+    -- ephemeral: a file written beside the app is gone after the next deploy,
+    -- and every download would 404 from then on. news.attachments keeps the
+    -- metadata list the feed serves; this table keeps the content.
+    CREATE TABLE IF NOT EXISTS news_attachments (
+      id         TEXT PRIMARY KEY,
+      news_id    TEXT NOT NULL REFERENCES news(id) ON DELETE CASCADE,
+      name       TEXT NOT NULL DEFAULT '',
+      mime_type  TEXT NOT NULL,
+      byte_size  INTEGER NOT NULL DEFAULT 0,
+      sha256     TEXT NOT NULL DEFAULT '',
+      content    BYTEA NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS idx_news_attachments_news ON news_attachments (news_id);
+
     CREATE TABLE IF NOT EXISTS client_sessions (
       token                TEXT PRIMARY KEY,
       accreditation_number TEXT NOT NULL,
@@ -618,10 +643,16 @@ function toNews(r) {
 }
 
 function toTransport(r) {
+  let departures = [];
+  try { departures = r.departures ? JSON.parse(r.departures) : []; } catch (e) { departures = []; }
   return {
     id: r.id, route: r.route, type: r.type, from: r.from, to: r.to,
     frequency: r.frequency, firstDeparture: r.first_departure, lastDeparture: r.last_departure,
     duration: r.duration, notes: r.notes, translations: parseTr(r.translations),
+    status: r.status || 'ON_TIME',
+    statusNote: r.status_note || '',
+    statusUpdatedAt: iso(r.status_updated_at),
+    departures: Array.isArray(departures) ? departures : [],
   };
 }
 
@@ -889,20 +920,23 @@ async function listTransport() {
 
 async function createTransport(item) {
   await q(
-    'INSERT INTO transport (id, route, type, "from", "to", frequency, first_departure, last_departure, duration, notes, translations) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
-    [item.id, item.route, item.type, item.from, item.to, item.frequency, item.firstDeparture, item.lastDeparture, item.duration, item.notes, JSON.stringify(item.translations || {})]
+    'INSERT INTO transport (id, route, type, "from", "to", frequency, first_departure, last_departure, duration, notes, translations, departures) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',
+    [item.id, item.route, item.type, item.from, item.to, item.frequency, item.firstDeparture, item.lastDeparture, item.duration, item.notes, JSON.stringify(item.translations || {}), JSON.stringify(Array.isArray(item.departures) ? item.departures : [])]
   );
   return item;
 }
 
 async function updateTransport(id, fields) {
-  // translations is stored as JSON text — serialize if present.
+  // translations and departures are stored as JSON text — serialize if present.
   if (fields.translations !== undefined) fields = { ...fields, translations: JSON.stringify(fields.translations) };
+  if (fields.departures !== undefined) {
+    fields = { ...fields, departures: JSON.stringify(Array.isArray(fields.departures) ? fields.departures : []) };
+  }
   // Maps JS field -> SQL column (quoting reserved words, snake_casing the rest).
   const colMap = {
     route: 'route', type: 'type', from: '"from"', to: '"to"', frequency: 'frequency',
     firstDeparture: 'first_departure', lastDeparture: 'last_departure', duration: 'duration', notes: 'notes',
-    translations: 'translations',
+    translations: 'translations', departures: 'departures',
   };
   const sets = [];
   const vals = [];
@@ -1709,6 +1743,98 @@ async function getClientProfileByAcr(accreditationNumber) {
   return toClientProfile(rows[0]);
 }
 
+// ---- news document attachments ---------------------------------------------
+
+/** Metadata only — never the bytes, which are read one at a time on download. */
+function toAttachmentMeta(r) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    newsId: r.news_id,
+    name: r.name || '',
+    mimeType: r.mime_type,
+    byteSize: Number(r.byte_size || 0),
+    sha256: r.sha256 || '',
+    createdAt: iso(r.created_at),
+  };
+}
+
+async function putNewsAttachment(a) {
+  const att = a || {};
+  try {
+    const { rows } = await q(
+      `INSERT INTO news_attachments (id, news_id, name, mime_type, byte_size, sha256, content)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)
+       RETURNING id, news_id, name, mime_type, byte_size, sha256, created_at`,
+      [
+        att.id || rid('ATT'),
+        att.newsId,
+        att.name || '',
+        att.mimeType,
+        Number(att.byteSize || (att.content ? att.content.length : 0)),
+        att.sha256 || '',
+        att.content,
+      ]
+    );
+    return toAttachmentMeta(rows[0]);
+  } catch (err) {
+    // The FK to news(id): attaching to an article that was just deleted.
+    return mapFk(err, { news_attachments_news_id_fkey: 'NEWS_NOT_FOUND' }, 'NEWS_NOT_FOUND');
+  }
+}
+
+/** The one read that returns bytes. `content` comes back as a Buffer. */
+async function getNewsAttachment(id) {
+  const { rows } = await q('SELECT * FROM news_attachments WHERE id = $1', [id]);
+  if (!rows.length) return null;
+  const meta = toAttachmentMeta(rows[0]);
+  // A bytea comes back as a Buffer from node-pg and as a Uint8Array from some
+  // other drivers. Callers are promised a Buffer, so normalise here rather than
+  // leaving every route to guess which one it has.
+  const raw = rows[0].content;
+  const content = Buffer.isBuffer(raw) ? raw : Buffer.from(raw || []);
+  return { ...meta, content };
+}
+
+async function listNewsAttachments(newsId) {
+  const { rows } = await q(
+    `SELECT id, news_id, name, mime_type, byte_size, sha256, created_at
+       FROM news_attachments WHERE news_id = $1 ORDER BY created_at, name`,
+    [newsId]
+  );
+  return rows.map(toAttachmentMeta);
+}
+
+async function deleteNewsAttachment(id) {
+  const { rowCount } = await q('DELETE FROM news_attachments WHERE id = $1', [id]);
+  return rowCount > 0;
+}
+
+/** Used when an article is removed. Postgres also cascades; this keeps the
+ *  three backends behaving identically when called directly. */
+async function deleteNewsAttachmentsForNews(newsId) {
+  const { rowCount } = await q('DELETE FROM news_attachments WHERE news_id = $1', [newsId]);
+  return rowCount;
+}
+
+// ---- shuttle route status ---------------------------------------------------
+
+/**
+ * Set a route's live status. Returns null when the route doesn't exist, so the
+ * caller can answer 404 rather than reporting a change that never happened.
+ */
+async function setTransportStatus(id, patch) {
+  const p = patch || {};
+  const { rows } = await q(
+    `UPDATE transport
+        SET status = $2, status_note = $3, status_updated_at = now()
+      WHERE id = $1
+      RETURNING *`,
+    [id, p.status, p.statusNote || '']
+  );
+  return rows.length ? toTransport(rows[0]) : null;
+}
+
 // ---- client sessions --------------------------------------------------------
 
 async function createClientSession(s) {
@@ -2489,6 +2615,12 @@ module.exports = {
   createNews,
   updateNews,
   deleteNews,
+  putNewsAttachment,
+  getNewsAttachment,
+  listNewsAttachments,
+  deleteNewsAttachment,
+  deleteNewsAttachmentsForNews,
+  setTransportStatus,
   listPress,
   createPress,
   updatePress,

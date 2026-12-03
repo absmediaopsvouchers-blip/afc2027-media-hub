@@ -44,4 +44,25 @@ function todayInTz(tz = eventTimezone(), d = new Date()) {
   }
 }
 
-module.exports = { eventTimezone, todayInTz, DEFAULT_TZ };
+/**
+ * The current wall-clock time in the event timezone, as "HH:mm" on a 24-hour
+ * clock. The shuttle sweeper compares this against departure times an editor
+ * typed ("08:45"), so both sides have to be the venue's clock rather than the
+ * server's — a container in another region would otherwise alert an hour out.
+ *
+ * @param {string} [tz] IANA timezone (defaults to EVENT_TIMEZONE)
+ * @param {Date}   [d]  the instant to evaluate (defaults to now)
+ */
+function nowHhmmInTz(tz = eventTimezone(), d = new Date()) {
+  // hourCycle h23 rather than hour12:false: the latter renders midnight as
+  // "24:00" on some ICU builds, which would sort after every departure.
+  const opts = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
+  try {
+    return new Intl.DateTimeFormat('en-GB', { timeZone: tz, ...opts }).format(d);
+  } catch (e) {
+    console.warn(`[time] Invalid EVENT_TIMEZONE "${tz}" — falling back to UTC.`);
+    return new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', ...opts }).format(d);
+  }
+}
+
+module.exports = { eventTimezone, todayInTz, nowHhmmInTz, DEFAULT_TZ };
