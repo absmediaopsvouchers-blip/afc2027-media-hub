@@ -872,6 +872,37 @@ async function getClientProfileByAcr(accreditationNumber) {
 
 // ---- profile correction requests -------------------------------------------
 
+// ---- client sessions --------------------------------------------------------
+
+async function createClientSession(session) {
+  if (!data.clientSessions) data.clientSessions = [];
+  data.clientSessions.push({
+    ...session,
+    email: String(session.email || '').trim().toLowerCase(),
+  });
+  persist();
+  return session;
+}
+
+async function getClientSession(token) {
+  return (data.clientSessions || []).find((r) => r.token === token) || null;
+}
+
+async function deleteClientSession(token) {
+  const before = (data.clientSessions || []).length;
+  data.clientSessions = (data.clientSessions || []).filter((r) => r.token !== token);
+  if (data.clientSessions.length === before) return false;
+  persist();
+  return true;
+}
+
+async function pruneClientSessions(nowIso) {
+  const now = String(nowIso || new Date().toISOString());
+  const before = (data.clientSessions || []).length;
+  data.clientSessions = (data.clientSessions || []).filter((r) => (r.expiresAt || '') > now);
+  if (data.clientSessions.length !== before) persist();
+}
+
 async function createProfileCorrectionRequest(request) {
   const r = request || {};
   const rows = coll('profileCorrectionRequests');
@@ -1591,6 +1622,10 @@ module.exports = {
   upsertClientProfile,
   getClientProfileByEmail,
   getClientProfileByAcr,
+  createClientSession,
+  getClientSession,
+  deleteClientSession,
+  pruneClientSessions,
   createProfileCorrectionRequest,
   listProfileCorrectionRequests,
   decideProfileCorrectionRequest,

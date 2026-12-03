@@ -105,9 +105,14 @@ async function lookupClientByEmail(email) {
       return {
         found: true,
         accreditationNumber: doc.id, // MEO uses the accreditation number as the doc id
+        email: String(data.email || value || '').trim().toLowerCase(),
         name: data.name || '',
         role: data.role || '',
         agencyName: data.agencyName || '',
+        // The unfiltered roster document, stored verbatim in
+        // client_profiles.raw_meo_payload. rules.js strips it from every client
+        // response, so it never leaves the server.
+        raw: data,
       };
     }
   }
@@ -137,9 +142,68 @@ async function lookupClientByAccreditation(id) {
   return {
     found: true,
     accreditationNumber: acr,
+    email: String(data.email || '').trim().toLowerCase(),
     name: data.name || '',
     role: data.role || '',
     agencyName: data.agencyName || '',
+    raw: data,
+  };
+}
+
+/** The lowest-priority tier, matching DEFAULT_PRIORITY_TIER in src/rules.js. */
+const DEFAULT_PRIORITY_TIER = 99;
+
+/**
+ * Map a MEO roster record onto the `client_profiles` columns for an upsert.
+ *
+ * The split of ownership matters, and it is the whole point of this function:
+ *
+ *   MEO Desk Portal owns the identity fields. `name`, `role` and `agencyName`
+ *   come from the roster on every sync and overwrite whatever is stored, so a
+ *   correction made at the MEO desk flows through on the client's next login.
+ *
+ *   The Media Hub owns the operational fields: priority tier, locker, gift
+ *   collection and photo bib number. MEO does not know about them. They are
+ *   seeded on first sync (tier 99 = lowest priority, the rest empty) and then
+ *   left alone, because an admin or an approved correction request is what
+ *   changes them. Carrying them through unchanged is what stops a routine
+ *   re-sync from wiping an admin's work: upsertClientProfile writes every
+ *   column it is given, so anything omitted here would be reset to its default.
+ *
+ * `isPhotographer` is set only when the roster states it explicitly; otherwise
+ * the stored value is kept, and rules.js falls back to sniffing the category.
+ *
+ * Pure: no Firestore call, so it can be unit-tested without a service account.
+ *
+ * @param {object} meoClient a lookupClientBy* result (found === true)
+ * @param {object|null} existing the stored profile, or null on first sync
+ * @returns {object} the payload for store.upsertClientProfile
+ */
+function profileFieldsFromMeoClient(meoClient, existing) {
+  const m = meoClient || {};
+  const e = existing || {};
+  const explicitPhoto = typeof m.isPhotographer === 'boolean' ? m.isPhotographer : null;
+
+  return {
+    accreditationNumber: String(m.accreditationNumber || '').trim(),
+    email: String(m.email || e.email || '').trim().toLowerCase(),
+
+    // --- owned by MEO: refreshed on every sync
+    fullName: m.name || '',
+    category: m.role || '',
+    organization: m.agencyName || '',
+
+    // --- owned by the Media Hub: seeded once, then carried through untouched
+    priorityTier: e.priorityTier == null ? DEFAULT_PRIORITY_TIER : Number(e.priorityTier),
+    isPhotographer: explicitPhoto === null ? e.isPhotographer === true : explicitPhoto,
+    lockerCode: e.lockerCode || null,
+    lockerVenueId: e.lockerVenueId || null,
+    giftCollected: e.giftCollected === true,
+    giftCollectedAt: e.giftCollectedAt || null,
+    photoBibNumber: e.photoBibNumber || null,
+
+    meoSyncedAt: new Date().toISOString(),
+    rawMeoPayload: m.raw || m,
   };
 }
 
@@ -148,4 +212,5 @@ module.exports = {
   get initError() { return initError; },
   lookupClientByEmail,
   lookupClientByAccreditation,
+  profileFieldsFromMeoClient,
 };

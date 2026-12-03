@@ -73,6 +73,7 @@ function section(t) { console.log(''); console.log('== ' + t); }
     'client_profiles', 'profile_correction_requests', 'matches',
     'seating_ppp_inventory', 'seating_ppp_bookings', 'vapp_match_quotas',
     'vapp_requests', 'training_sessions', 'shuttle_departure_subscriptions',
+    'client_sessions',
   ];
   for (const t of HUB_TABLES) ok('table ' + t + ' exists', tables.includes(t));
 
@@ -200,6 +201,36 @@ function section(t) { console.log(''); console.log('== ' + t); }
     accreditationNumber: 'ACR-200', email: 'snapper@example.test', fullName: 'A Snapper',
     category: 'PHOTO', priorityTier: 3, isPhotographer: true,
   });
+
+  // -- client sessions
+  const SESSION_TOKEN = 'cl_' + 'a'.repeat(48);
+  const future = new Date(Date.now() + 3600 * 1000).toISOString();
+  await call('createClientSession', {
+    token: SESSION_TOKEN, accreditationNumber: 'ACR-100',
+    email: '  REPORTER@Example.TEST ', createdAt: new Date().toISOString(), expiresAt: future,
+  });
+  const loaded = await call('getClientSession', SESSION_TOKEN);
+  eq('getClientSession round-trips the session',
+    loaded && [loaded.accreditationNumber, loaded.email], ['ACR-100', 'reporter@example.test']);
+  eq('an unknown token is null', await store.getClientSession('cl_nope'), null);
+
+  // An expired session must still be readable: requireClient compares the
+  // expiry itself, so the store handing back null would hide the reason.
+  const STALE = 'cl_' + 'b'.repeat(48);
+  await store.createClientSession({
+    token: STALE, accreditationNumber: 'ACR-100', email: 'reporter@example.test',
+    createdAt: '2020-01-01T00:00:00.000Z', expiresAt: '2020-01-02T00:00:00.000Z',
+  });
+  ok('an expired session is still readable, for the caller to judge',
+    !!(await store.getClientSession(STALE)));
+
+  await call('pruneClientSessions', new Date().toISOString());
+  eq('pruneClientSessions drops the expired one', await store.getClientSession(STALE), null);
+  ok('...and keeps the live one', !!(await store.getClientSession(SESSION_TOKEN)));
+
+  eq('deleteClientSession revokes it', await call('deleteClientSession', SESSION_TOKEN), true);
+  eq('...and deleting it twice reports a miss', await store.deleteClientSession(SESSION_TOKEN), false);
+  eq('...leaving nothing behind', await store.getClientSession(SESSION_TOKEN), null);
 
   // -- corrections (4-6)
   const cor = await call('createProfileCorrectionRequest', {
@@ -564,6 +595,7 @@ function section(t) { console.log(''); console.log('== ' + t); }
   section('COVERAGE');
   const HUB_METHODS = [
     'upsertClientProfile', 'getClientProfileByEmail', 'getClientProfileByAcr',
+    'createClientSession', 'getClientSession', 'deleteClientSession', 'pruneClientSessions',
     'createProfileCorrectionRequest', 'listProfileCorrectionRequests', 'decideProfileCorrectionRequest',
     'listMatches', 'getMatchById', 'upsertMatch',
     'listInventoryByMatch', 'getInventorySpotById', 'upsertInventorySpot',
@@ -577,7 +609,7 @@ function section(t) { console.log(''); console.log('== ' + t); }
     'listDueDepartureSubscriptions', 'markDepartureSubscriptionNotified',
   ];
   const missed = HUB_METHODS.filter((m) => !called.has(m));
-  eq('all ' + HUB_METHODS.length + ' hub methods were exercised', missed, []);
+  eq('all ' + HUB_METHODS.length + ' hub + session methods were exercised', missed, []);
   console.log('  total SQL statements sent to Postgres: ' + shim.__log.length);
 
   console.log('');

@@ -155,6 +155,15 @@ async function init() {
   }, opts);
   const ClientProfile = model('ClientProfile', clientProfileSchema);
 
+  // Opaque bearer sessions for the client PWA, mirroring StaffSession.
+  const ClientSession = model('ClientSession', new Schema({
+    token: { type: String, unique: true },
+    accreditationNumber: { type: String, index: true },
+    email: { type: String, default: '' },
+    createdAt: String,
+    expiresAt: String,
+  }, opts));
+
   const correctionSchema = new Schema({
     id: { type: String, unique: true },
     accreditationNumber: { type: String, index: true },
@@ -311,7 +320,7 @@ async function init() {
   departureSubSchema.index({ routeId: 1, date: 1 });
   const DepartureSubscription = model('DepartureSubscription', departureSubSchema);
 
-  models = { Meta, Location, User, Voucher, News, Press, Transport, Category, Team, Room, Settings, Tab, Audit, PushSubscription, VoucherLog, StaffAccount, StaffSession, VenueQuota, Matchday, ClientProfile, ProfileCorrection, Match, SeatingInventory, SeatingBooking, VappQuota, VappRequest, TrainingSession, DepartureSubscription };
+  models = { Meta, Location, User, Voucher, News, Press, Transport, Category, Team, Room, Settings, Tab, Audit, PushSubscription, VoucherLog, StaffAccount, StaffSession, VenueQuota, Matchday, ClientProfile, ClientSession, ProfileCorrection, Match, SeatingInventory, SeatingBooking, VappQuota, VappRequest, TrainingSession, DepartureSubscription };
 
   // Ensure indexes (incl. the unique voucher constraint) are built.
   await Promise.all(Object.values(models).map((m) => m.init()));
@@ -980,6 +989,31 @@ async function getClientProfileByAcr(accreditationNumber) {
 
 // ---- profile correction requests -------------------------------------------
 
+// ---- client sessions --------------------------------------------------------
+
+async function createClientSession(session) {
+  await models.ClientSession.create({
+    ...session,
+    email: String(session.email || '').trim().toLowerCase(),
+  });
+  return session;
+}
+
+async function getClientSession(token) {
+  return strip(await models.ClientSession.findOne({ token }).lean());
+}
+
+async function deleteClientSession(token) {
+  const r = await models.ClientSession.deleteOne({ token });
+  return r.deletedCount > 0;
+}
+
+async function pruneClientSessions(nowIso) {
+  await models.ClientSession.deleteMany({
+    expiresAt: { $lte: nowIso || new Date().toISOString() },
+  });
+}
+
 async function createProfileCorrectionRequest(request) {
   const r = request || {};
   try {
@@ -1624,6 +1658,10 @@ module.exports = {
   upsertClientProfile,
   getClientProfileByEmail,
   getClientProfileByAcr,
+  createClientSession,
+  getClientSession,
+  deleteClientSession,
+  pruneClientSessions,
   createProfileCorrectionRequest,
   listProfileCorrectionRequests,
   decideProfileCorrectionRequest,

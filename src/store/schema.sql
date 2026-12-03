@@ -206,6 +206,19 @@ UPDATE client_profiles p
         AND o.email = trim(lower(p.email))
    );
 
+-- Opaque bearer sessions for the client PWA, mirroring staff_sessions. The
+-- accreditation number is plain TEXT rather than a foreign key, matching
+-- staff_sessions.staff_id: a session that outlives its profile simply fails the
+-- profile lookup in requireClient, and no profile delete can fail on it.
+CREATE TABLE IF NOT EXISTS client_sessions (
+  token                TEXT PRIMARY KEY,
+  accreditation_number TEXT NOT NULL,
+  email                TEXT NOT NULL DEFAULT '',
+  created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at           TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_client_sessions_acr ON client_sessions (accreditation_number);
+
 CREATE TABLE IF NOT EXISTS profile_correction_requests (
   id                   TEXT PRIMARY KEY,
   accreditation_number TEXT NOT NULL,

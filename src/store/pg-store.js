@@ -323,6 +323,20 @@ async function migrateHubFeatures() {
             AND o.email = trim(lower(p.email))
        );
 
+    -- Opaque bearer sessions for the client PWA, mirroring staff_sessions.
+    -- accreditation_number is plain TEXT rather than a foreign key, matching
+    -- staff_sessions.staff_id: a session that outlives its profile simply
+    -- fails the profile lookup in requireClient, which is what we want, and no
+    -- profile delete can ever fail on a constraint.
+    CREATE TABLE IF NOT EXISTS client_sessions (
+      token                TEXT PRIMARY KEY,
+      accreditation_number TEXT NOT NULL,
+      email                TEXT NOT NULL DEFAULT '',
+      created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+      expires_at           TIMESTAMPTZ NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_client_sessions_acr ON client_sessions (accreditation_number);
+
     CREATE TABLE IF NOT EXISTS profile_correction_requests (
       id                   TEXT PRIMARY KEY,
       accreditation_number TEXT NOT NULL,
@@ -1695,6 +1709,40 @@ async function getClientProfileByAcr(accreditationNumber) {
   return toClientProfile(rows[0]);
 }
 
+// ---- client sessions --------------------------------------------------------
+
+async function createClientSession(s) {
+  await q(
+    `INSERT INTO client_sessions (token, accreditation_number, email, created_at, expires_at)
+     VALUES ($1,$2,$3,$4,$5)`,
+    [s.token, s.accreditationNumber, String(s.email || '').trim().toLowerCase(), s.createdAt, s.expiresAt]
+  );
+  return s;
+}
+
+async function getClientSession(token) {
+  const { rows } = await q('SELECT * FROM client_sessions WHERE token = $1', [token]);
+  const r = rows[0];
+  return r
+    ? {
+        token: r.token,
+        accreditationNumber: r.accreditation_number,
+        email: r.email || '',
+        createdAt: iso(r.created_at),
+        expiresAt: iso(r.expires_at),
+      }
+    : null;
+}
+
+async function deleteClientSession(token) {
+  const { rowCount } = await q('DELETE FROM client_sessions WHERE token = $1', [token]);
+  return rowCount > 0;
+}
+
+async function pruneClientSessions(nowIso) {
+  await q('DELETE FROM client_sessions WHERE expires_at <= $1', [nowIso || new Date().toISOString()]);
+}
+
 // ---- profile correction requests -------------------------------------------
 
 async function createProfileCorrectionRequest(request) {
@@ -2500,6 +2548,10 @@ module.exports = {
   upsertClientProfile,
   getClientProfileByEmail,
   getClientProfileByAcr,
+  createClientSession,
+  getClientSession,
+  deleteClientSession,
+  pruneClientSessions,
   createProfileCorrectionRequest,
   listProfileCorrectionRequests,
   decideProfileCorrectionRequest,

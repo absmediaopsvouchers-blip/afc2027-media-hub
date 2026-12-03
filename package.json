@@ -9,6 +9,7 @@
     "test": "node --test \"test/**/*.test.js\"",
     "test:parity": "node scripts/check-store-parity.js",
     "test:pg": "node scripts/verify-pg.js",
+    "test:hub": "node scripts/verify-client-hub.js",
     "db:init": "node scripts/init-db.js",
     "reset": "node scripts/reset-db.js",
     "qr": "node scripts/make-qr.js",
