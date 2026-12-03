@@ -746,9 +746,766 @@ async function deletePushSubscription(endpoint) {
   const before = (data.pushSubscriptions || []).length;
   data.pushSubscriptions = (data.pushSubscriptions || []).filter((s) => s.endpoint !== endpoint);
   if (data.pushSubscriptions.length === before) return false;
+  // Mirrors ON DELETE CASCADE: a browser that unsubscribes from push leaves no
+  // departure alerts behind that could never be delivered.
+  data.shuttleDepartureSubscriptions = (data.shuttleDepartureSubscriptions || []).filter(
+    (s) => s.pushEndpoint !== endpoint
+  );
   persist();
   return true;
 }
+
+// =============================================================================
+//  Media Hub feature expansion — Client Hub, bookings, VAPPs, training, shuttles
+//
+//  A JSON file has no constraints, so every uniqueness rule the Postgres schema
+//  enforces with a partial unique index is enforced here in application code,
+//  throwing the SAME machine-readable codes. Keep the two in step: a rule added
+//  to one backend without the other is a silent parity bug.
+// =============================================================================
+
+/** Lazily create and return a top-level collection array. */
+function coll(name) {
+  if (!Array.isArray(data[name])) data[name] = [];
+  return data[name];
+}
+
+/** Short random id with a domain prefix, matching the VQ-/MD- style above. */
+function rid(prefix) {
+  return prefix + '-' + Math.random().toString(36).slice(2, 10).toUpperCase();
+}
+
+/** Throw a domain error carrying a machine-readable code. */
+function fail(code) {
+  const e = new Error(code);
+  e.code = code;
+  throw e;
+}
+
+/** 'HH:mm' -> minutes since midnight; null when unparseable. */
+function hhmmToMinutes(hhmm) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || '').trim());
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h > 23 || min > 59) return null;
+  return h * 60 + min;
+}
+
+/**
+ * Profile fields a correction request may target, mapped to the stored property.
+ * Server-side whitelist: an approved request can only ever write one of these,
+ * so a crafted fieldName can never reach priorityTier or isPhotographer.
+ */
+const CORRECTABLE_FIELDS = {
+  full_name: 'fullName',
+  organization: 'organization',
+  category: 'category',
+  locker_code: 'lockerCode',
+  gift_collected: 'giftCollected',
+  photo_bib_number: 'photoBibNumber',
+};
+
+const VAPP_ACTIVE = ['PENDING', 'APPROVED'];
+
+// ---- client profiles --------------------------------------------------------
+
+async function upsertClientProfile(profile) {
+  const p = profile || {};
+  const rows = coll('clientProfiles');
+  const acr = String(p.accreditationNumber || '').trim();
+  const now = new Date().toISOString();
+  const next = {
+    accreditationNumber: acr,
+    email: String(p.email || '').trim().toLowerCase(),
+    fullName: p.fullName || '',
+    organization: p.organization || '',
+    category: p.category || '',
+    priorityTier: p.priorityTier == null ? 99 : Number(p.priorityTier),
+    isPhotographer: p.isPhotographer === true,
+    lockerCode: p.lockerCode || null,
+    lockerVenueId: p.lockerVenueId || null,
+    giftCollected: p.giftCollected === true,
+    giftCollectedAt: p.giftCollectedAt || null,
+    photoBibNumber: p.photoBibNumber || null,
+    meoSyncedAt: p.meoSyncedAt || now,
+    rawMeoPayload: p.rawMeoPayload || {},
+    updatedAt: now,
+  };
+  // Mirrors client_profiles.email UNIQUE on Postgres: one address belongs to
+  // one accreditation, which is what lets email serve as half of a client's
+  // login credential. A sync trying to move an address to a second
+  // accreditation gets a structured conflict naming both sides.
+  const clash = rows.find((r) => r.email === next.email && r.accreditationNumber !== acr);
+  if (clash) {
+    const e = new Error('EMAIL_CONFLICT');
+    e.code = 'EMAIL_CONFLICT';
+    e.conflict = {
+      field: 'email',
+      email: next.email,
+      attemptedAccreditationNumber: acr,
+      heldByAccreditationNumber: clash.accreditationNumber,
+    };
+    throw e;
+  }
+
+  const idx = rows.findIndex((r) => r.accreditationNumber === acr);
+  if (idx >= 0) {
+    rows[idx] = { ...rows[idx], ...next };
+    persist();
+    return rows[idx];
+  }
+  rows.push(next);
+  persist();
+  return next;
+}
+
+async function getClientProfileByEmail(email) {
+  const needle = String(email || '').trim().toLowerCase();
+  return coll('clientProfiles').find((r) => r.email === needle) || null;
+}
+
+async function getClientProfileByAcr(accreditationNumber) {
+  const needle = String(accreditationNumber || '').trim();
+  return coll('clientProfiles').find((r) => r.accreditationNumber === needle) || null;
+}
+
+// ---- profile correction requests -------------------------------------------
+
+async function createProfileCorrectionRequest(request) {
+  const r = request || {};
+  const rows = coll('profileCorrectionRequests');
+  const acr = String(r.accreditationNumber || '').trim();
+  const field = String(r.fieldName || '');
+
+  // Mirrors uq_pending_correction_per_field.
+  const open = rows.some(
+    (x) => x.accreditationNumber === acr && x.fieldName === field && x.status === 'PENDING'
+  );
+  if (open) fail('CORRECTION_ALREADY_PENDING');
+
+  const row = {
+    id: r.id || rid('CPR'),
+    accreditationNumber: acr,
+    email: String(r.email || '').trim().toLowerCase(),
+    fieldName: field,
+    currentValue: r.currentValue == null ? null : String(r.currentValue),
+    requestedValue: String(r.requestedValue == null ? '' : r.requestedValue),
+    reason: r.reason || '',
+    submittedByRole: r.submittedByRole || 'client',
+    submittedByActor: r.submittedByActor || '',
+    status: 'PENDING',
+    reviewedBy: null,
+    reviewedAt: null,
+    reviewNote: null,
+    createdAt: new Date().toISOString(),
+  };
+  rows.push(row);
+  persist();
+  return row;
+}
+
+async function listProfileCorrectionRequests(filter) {
+  filter = filter || {};
+  return coll('profileCorrectionRequests')
+    .filter((r) => (filter.status ? r.status === filter.status : true))
+    .filter((r) =>
+      filter.accreditationNumber ? r.accreditationNumber === filter.accreditationNumber : true
+    )
+    .slice()
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+}
+
+/**
+ * Approve or reject a correction request. On APPROVED the whitelisted profile
+ * field is written in the same persist() as the status flip, so the two can
+ * never diverge. Returns null when the id doesn't exist or is no longer PENDING.
+ */
+async function decideProfileCorrectionRequest(id, { status, reviewedBy, reviewNote }) {
+  const next = String(status || '').toUpperCase();
+  if (next !== 'APPROVED' && next !== 'REJECTED') fail('INVALID_STATUS');
+
+  const row = coll('profileCorrectionRequests').find((r) => r.id === id && r.status === 'PENDING');
+  if (!row) return null;
+
+  if (next === 'APPROVED') {
+    const prop = CORRECTABLE_FIELDS[row.fieldName];
+    if (!prop) fail('INVALID_FIELD');
+    const profile = coll('clientProfiles').find(
+      (p) => p.accreditationNumber === row.accreditationNumber
+    );
+    if (profile) {
+      if (prop === 'giftCollected') {
+        const truthy = /^(true|1|yes|y)$/i.test(String(row.requestedValue || '').trim());
+        profile.giftCollected = truthy;
+        profile.giftCollectedAt = truthy ? new Date().toISOString() : null;
+      } else {
+        profile[prop] = row.requestedValue;
+      }
+      profile.updatedAt = new Date().toISOString();
+    }
+  }
+
+  row.status = next;
+  row.reviewedBy = reviewedBy || null;
+  row.reviewedAt = new Date().toISOString();
+  row.reviewNote = reviewNote || null;
+  persist();
+  return row;
+}
+
+// ---- matches ----------------------------------------------------------------
+
+async function listMatches(filter) {
+  filter = filter || {};
+  return coll('matches')
+    .filter((m) => (filter.date ? m.matchDate === filter.date : true))
+    .filter((m) => (filter.venueId ? m.venueId === filter.venueId : true))
+    .slice()
+    .sort(
+      (a, b) =>
+        String(a.matchDate).localeCompare(String(b.matchDate)) ||
+        String(a.kickoffAt || '').localeCompare(String(b.kickoffAt || '')) ||
+        String(a.matchCode).localeCompare(String(b.matchCode))
+    );
+}
+
+async function getMatchById(id) {
+  return coll('matches').find((m) => m.id === id) || null;
+}
+
+async function upsertMatch(match) {
+  const m = match || {};
+  const rows = coll('matches');
+  const now = new Date().toISOString();
+  const existing = m.id ? rows.find((r) => r.id === m.id) : null;
+  // Mirrors matches.match_code UNIQUE on the other two backends.
+  if (m.matchCode != null && rows.some((r) => r.matchCode === m.matchCode && r !== existing)) {
+    fail('MATCH_CODE_TAKEN');
+  }
+  if (existing) {
+    Object.assign(existing, {
+      matchCode: m.matchCode == null ? existing.matchCode : m.matchCode,
+      homeTeam: m.homeTeam == null ? existing.homeTeam : m.homeTeam,
+      awayTeam: m.awayTeam == null ? existing.awayTeam : m.awayTeam,
+      venueId: m.venueId == null ? existing.venueId : m.venueId,
+      matchDate: m.matchDate == null ? existing.matchDate : m.matchDate,
+      kickoffAt: m.kickoffAt === undefined ? existing.kickoffAt : m.kickoffAt || null,
+      bookingStatus: m.bookingStatus == null ? existing.bookingStatus : m.bookingStatus,
+      updatedAt: now,
+    });
+    persist();
+    return existing;
+  }
+  const row = {
+    id: m.id || rid('MT'),
+    matchCode: m.matchCode,
+    homeTeam: m.homeTeam || '',
+    awayTeam: m.awayTeam || '',
+    venueId: m.venueId,
+    matchDate: m.matchDate,
+    kickoffAt: m.kickoffAt || null,
+    bookingStatus: m.bookingStatus || 'OPEN',
+    createdAt: now,
+    updatedAt: now,
+  };
+  rows.push(row);
+  persist();
+  return row;
+}
+
+// ---- tribune / PPP inventory ------------------------------------------------
+
+async function listInventoryByMatch(matchId, inventoryType) {
+  return coll('seatingPppInventory')
+    .filter((s) => s.matchId === matchId)
+    .filter((s) => (inventoryType ? s.inventoryType === inventoryType : true))
+    .slice()
+    .sort(
+      (a, b) =>
+        String(a.inventoryType).localeCompare(String(b.inventoryType)) ||
+        String(a.sectionOrZone).localeCompare(String(b.sectionOrZone)) ||
+        String(a.positionCode).localeCompare(String(b.positionCode))
+    );
+}
+
+async function getInventorySpotById(id) {
+  return coll('seatingPppInventory').find((s) => s.id === id) || null;
+}
+
+async function upsertInventorySpot(spot) {
+  const s = spot || {};
+  const rows = coll('seatingPppInventory');
+  const existing = s.id ? rows.find((r) => r.id === s.id) : null;
+  const shape = {
+    matchId: s.matchId,
+    venueId: s.venueId,
+    inventoryType: s.inventoryType,
+    sectionOrZone: s.sectionOrZone || '',
+    positionCode: s.positionCode,
+    allowedCategories: Array.isArray(s.allowedCategories) ? s.allowedCategories : [],
+    minPriorityTier: s.minPriorityTier == null ? 99 : Number(s.minPriorityTier),
+    capacity: s.capacity == null ? 1 : Number(s.capacity),
+    status: s.status || 'OPEN',
+  };
+  // Mirrors uq_inventory_spot: one spot per (match, inventory type, position).
+  const clash = rows.find(
+    (r) =>
+      r !== existing &&
+      r.matchId === shape.matchId &&
+      r.inventoryType === shape.inventoryType &&
+      r.positionCode === shape.positionCode
+  );
+  if (clash) fail('SPOT_EXISTS');
+  if (existing) {
+    Object.assign(existing, shape);
+    persist();
+    return existing;
+  }
+  const row = { id: s.id || rid('INV'), ...shape };
+  rows.push(row);
+  persist();
+  return row;
+}
+
+// ---- tribune / PPP bookings -------------------------------------------------
+
+/**
+ * Create a CONFIRMED booking, enforcing both partial unique indexes from the
+ * Postgres schema plus the capacity ceiling that an index can't express.
+ */
+async function createSeatingPppBooking(booking) {
+  const b = booking || {};
+  const rows = coll('seatingPppBookings');
+
+  // Mirrors uq_confirmed_acr_match_type.
+  const sameType = rows.some(
+    (r) =>
+      r.status === 'CONFIRMED' &&
+      r.matchId === b.matchId &&
+      r.accreditationNumber === b.accreditationNumber &&
+      r.inventoryType === b.inventoryType
+  );
+  if (sameType) fail('ALREADY_BOOKED');
+
+  // Mirrors uq_confirmed_inventory_slot: the lowest free slot of the spot.
+  const spot = coll('seatingPppInventory').find((s) => s.id === b.inventoryId);
+  const capacity = Math.max(1, Number((spot && spot.capacity) || 1));
+  const taken = new Set(
+    rows
+      .filter((r) => r.status === 'CONFIRMED' && r.inventoryId === b.inventoryId)
+      .map((r) => Number(r.slotIndex || 0))
+  );
+  let slotIndex = -1;
+  for (let i = 0; i < capacity; i += 1) {
+    if (!taken.has(i)) {
+      slotIndex = i;
+      break;
+    }
+  }
+  if (slotIndex < 0) fail('SPOT_FULL');
+
+  const now = new Date().toISOString();
+  const row = {
+    id: b.id || rid('BKG'),
+    matchId: b.matchId,
+    inventoryId: b.inventoryId,
+    inventoryType: b.inventoryType,
+    accreditationNumber: b.accreditationNumber,
+    email: String(b.email || '').trim().toLowerCase(),
+    categorySnapshot: b.categorySnapshot || '',
+    prioritySnapshot: b.prioritySnapshot == null ? 99 : Number(b.prioritySnapshot),
+    slotIndex,
+    status: 'CONFIRMED',
+    createdAt: now,
+    updatedAt: now,
+  };
+  rows.push(row);
+  persist();
+  return row;
+}
+
+/** Cancel own booking. Scoped by accreditation so a client can't cancel another's. */
+async function cancelSeatingPppBooking(id, accreditationNumber) {
+  const row = coll('seatingPppBookings').find(
+    (r) => r.id === id && r.accreditationNumber === accreditationNumber && r.status === 'CONFIRMED'
+  );
+  if (!row) return null;
+  row.status = 'CANCELLED';
+  row.updatedAt = new Date().toISOString();
+  persist();
+  return row;
+}
+
+async function listBookingsForClient(accreditationNumber) {
+  return coll('seatingPppBookings')
+    .filter((r) => r.accreditationNumber === accreditationNumber)
+    .slice()
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+}
+
+async function listAllBookings(filter) {
+  filter = filter || {};
+  return coll('seatingPppBookings')
+    .filter((r) => (filter.matchId ? r.matchId === filter.matchId : true))
+    .filter((r) => (filter.inventoryType ? r.inventoryType === filter.inventoryType : true))
+    .slice()
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+}
+
+/** Confirmed bookings held against one inventory spot — the capacity check. */
+async function countConfirmedBookingsForSpot(inventoryId) {
+  return coll('seatingPppBookings').filter(
+    (r) => r.inventoryId === inventoryId && r.status === 'CONFIRMED'
+  ).length;
+}
+
+// ---- match VAPPs ------------------------------------------------------------
+
+async function createVappRequest(request) {
+  const r = request || {};
+  const rows = coll('vappRequests');
+
+  // Mirrors uq_active_vapp_per_match.
+  const active = rows.some(
+    (x) =>
+      x.matchId === r.matchId &&
+      x.accreditationNumber === r.accreditationNumber &&
+      VAPP_ACTIVE.includes(x.status)
+  );
+  if (active) fail('VAPP_ALREADY_ACTIVE');
+
+  const now = new Date().toISOString();
+  const row = {
+    id: r.id || rid('VAPP'),
+    matchId: r.matchId,
+    venueId: r.venueId,
+    accreditationNumber: r.accreditationNumber,
+    email: String(r.email || '').trim().toLowerCase(),
+    categorySnapshot: r.categorySnapshot || '',
+    prioritySnapshot: r.prioritySnapshot == null ? 99 : Number(r.prioritySnapshot),
+    parkingZoneCode: r.parkingZoneCode,
+    vehiclePlate: r.vehiclePlate || null,
+    notes: r.notes || '',
+    status: 'PENDING',
+    reviewedBy: null,
+    reviewedAt: null,
+    decisionNote: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  rows.push(row);
+  persist();
+  return row;
+}
+
+async function cancelVappRequest(id, accreditationNumber) {
+  const row = coll('vappRequests').find(
+    (r) => r.id === id && r.accreditationNumber === accreditationNumber && r.status === 'PENDING'
+  );
+  if (!row) return null;
+  row.status = 'CANCELLED';
+  row.updatedAt = new Date().toISOString();
+  persist();
+  return row;
+}
+
+async function listVappsForClient(accreditationNumber) {
+  return coll('vappRequests')
+    .filter((r) => r.accreditationNumber === accreditationNumber)
+    .slice()
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+}
+
+async function listAllVapps(filter) {
+  filter = filter || {};
+  return coll('vappRequests')
+    .filter((r) => (filter.matchId ? r.matchId === filter.matchId : true))
+    .filter((r) => (filter.status ? r.status === filter.status : true))
+    .slice()
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+}
+
+async function decideVappRequest(id, { status, reviewedBy, decisionNote }) {
+  const next = String(status || '').toUpperCase();
+  if (next !== 'APPROVED' && next !== 'REJECTED') fail('INVALID_STATUS');
+
+  const rows = coll('vappRequests');
+  const row = rows.find((r) => r.id === id && r.status === 'PENDING');
+  if (!row) return null;
+
+  // Approving must not create a second active VAPP for the same client+match.
+  if (next === 'APPROVED') {
+    const clash = rows.some(
+      (x) =>
+        x.id !== row.id &&
+        x.matchId === row.matchId &&
+        x.accreditationNumber === row.accreditationNumber &&
+        VAPP_ACTIVE.includes(x.status)
+    );
+    if (clash) fail('VAPP_ALREADY_ACTIVE');
+  }
+
+  row.status = next;
+  row.reviewedBy = reviewedBy || null;
+  row.reviewedAt = new Date().toISOString();
+  row.decisionNote = decisionNote || null;
+  row.updatedAt = new Date().toISOString();
+  persist();
+  return row;
+}
+
+async function upsertVappQuota(quota) {
+  const v = quota || {};
+  const rows = coll('vappMatchQuotas');
+  const cat = v.category || '';
+  const now = new Date().toISOString();
+  const existing = rows.find(
+    (r) =>
+      r.matchId === v.matchId &&
+      r.venueId === v.venueId &&
+      r.parkingZoneCode === v.parkingZoneCode &&
+      (r.category || '') === cat
+  );
+  if (existing) {
+    existing.allocatedLimit = Math.max(0, Number(v.allocatedLimit || 0));
+    existing.updatedAt = now;
+    persist();
+    return existing;
+  }
+  const row = {
+    id: v.id || rid('VQT'),
+    matchId: v.matchId,
+    venueId: v.venueId,
+    parkingZoneCode: v.parkingZoneCode,
+    category: cat,
+    allocatedLimit: Math.max(0, Number(v.allocatedLimit || 0)),
+    createdAt: now,
+    updatedAt: now,
+  };
+  rows.push(row);
+  persist();
+  return row;
+}
+
+/**
+ * Resolve the applicable quota and its live usage for a match/venue/zone.
+ * A category-specific row wins over the zone-wide row (category ''). Usage is
+ * counted from vappRequests (PENDING + APPROVED) so it can never drift.
+ *
+ * @returns {{limit: number|null, used: number, remaining: number|null, scope: string}}
+ */
+async function getVappQuotaAndUsage(matchId, venueId, parkingZoneCode, category) {
+  const cat = category || '';
+  const candidates = coll('vappMatchQuotas').filter(
+    (r) =>
+      r.matchId === matchId &&
+      r.venueId === venueId &&
+      r.parkingZoneCode === parkingZoneCode &&
+      ((r.category || '') === cat || (r.category || '') === '')
+  );
+  const quota =
+    candidates.find((r) => (r.category || '') === cat && cat !== '') ||
+    candidates.find((r) => (r.category || '') === '') ||
+    null;
+
+  const scoped = !!(quota && (quota.category || '') !== '');
+  const used = coll('vappRequests').filter(
+    (r) =>
+      r.matchId === matchId &&
+      r.venueId === venueId &&
+      r.parkingZoneCode === parkingZoneCode &&
+      VAPP_ACTIVE.includes(r.status) &&
+      (scoped ? r.categorySnapshot === quota.category : true)
+  ).length;
+
+  const limit = quota ? quota.allocatedLimit : null;
+  return {
+    limit,
+    used,
+    remaining: limit == null ? null : Math.max(0, limit - used),
+    scope: quota ? (scoped ? 'CATEGORY' : 'ZONE') : 'UNLIMITED',
+  };
+}
+
+// ---- training sites schedule -----------------------------------------------
+
+async function listTrainingSessions(filter) {
+  filter = filter || {};
+  return coll('trainingSessions')
+    .filter((s) => (filter.date ? s.date === filter.date : true))
+    .filter((s) => (filter.locationId ? s.locationId === filter.locationId : true))
+    .filter((s) => (filter.team ? s.teamName === filter.team : true))
+    .slice()
+    .sort(
+      (a, b) =>
+        String(a.date).localeCompare(String(b.date)) ||
+        String(a.startTime).localeCompare(String(b.startTime)) ||
+        String(a.teamName).localeCompare(String(b.teamName))
+    );
+}
+
+async function createTrainingSession(session) {
+  const s = session || {};
+  const now = new Date().toISOString();
+  const row = {
+    id: s.id || rid('TRS'),
+    date: s.date,
+    startTime: s.startTime || '',
+    endTime: s.endTime || '',
+    teamName: s.teamName || '',
+    locationId: s.locationId,
+    accessType: s.accessType || 'FIRST_15_MIN',
+    notes: s.notes || '',
+    translations: s.translations || {},
+    status: s.status || 'SCHEDULED',
+    createdAt: now,
+    updatedAt: now,
+  };
+  coll('trainingSessions').push(row);
+  persist();
+  return row;
+}
+
+async function updateTrainingSession(id, patch) {
+  const p = patch || {};
+  const row = coll('trainingSessions').find((s) => s.id === id);
+  if (!row) return null;
+  for (const key of [
+    'date',
+    'startTime',
+    'endTime',
+    'teamName',
+    'locationId',
+    'accessType',
+    'notes',
+    'status',
+    'translations',
+  ]) {
+    if (p[key] !== undefined) row[key] = p[key];
+  }
+  row.updatedAt = new Date().toISOString();
+  persist();
+  return row;
+}
+
+async function deleteTrainingSession(id) {
+  const rows = coll('trainingSessions');
+  const idx = rows.findIndex((s) => s.id === id);
+  if (idx === -1) return false;
+  rows.splice(idx, 1);
+  persist();
+  return true;
+}
+
+// ---- shuttle departure push subscriptions ----------------------------------
+
+async function upsertDepartureSubscription(sub) {
+  const s = sub || {};
+  const rows = coll('shuttleDepartureSubscriptions');
+  // Mirrors the FK to push_subscriptions(endpoint) on Postgres: a departure can
+  // only be tracked for a browser that has registered for push.
+  if (!(data.pushSubscriptions || []).some((x) => x.endpoint === s.pushEndpoint)) {
+    fail('UNKNOWN_PUSH_ENDPOINT');
+  }
+  const existing = rows.find(
+    (r) =>
+      r.pushEndpoint === s.pushEndpoint &&
+      r.date === s.date &&
+      r.routeId === s.routeId &&
+      r.departureId === s.departureId
+  );
+  if (existing) {
+    existing.departureTime = s.departureTime;
+    existing.leadMinutes = s.leadMinutes == null ? 15 : Number(s.leadMinutes);
+    existing.accreditationNumber = s.accreditationNumber || null;
+    // Re-tracking clears the sent marker so the alert can fire again.
+    existing.notifiedLeadAt = null;
+    persist();
+    return existing;
+  }
+  const row = {
+    id: s.id || rid('DSUB'),
+    pushEndpoint: s.pushEndpoint,
+    accreditationNumber: s.accreditationNumber || null,
+    date: s.date,
+    routeId: s.routeId,
+    departureId: s.departureId,
+    departureTime: s.departureTime,
+    leadMinutes: s.leadMinutes == null ? 15 : Number(s.leadMinutes),
+    notifiedLeadAt: null,
+    lastNotifiedStatus: null,
+    createdAt: new Date().toISOString(),
+  };
+  rows.push(row);
+  persist();
+  return row;
+}
+
+/** Untrack. Scoped by endpoint so one browser can't delete another's tracking. */
+async function deleteDepartureSubscription(id, pushEndpoint) {
+  const rows = coll('shuttleDepartureSubscriptions');
+  const idx = rows.findIndex((r) => r.id === id && r.pushEndpoint === pushEndpoint);
+  if (idx === -1) return false;
+  rows.splice(idx, 1);
+  persist();
+  return true;
+}
+
+async function listDepartureSubscriptionsByEndpoint(pushEndpoint, date) {
+  return coll('shuttleDepartureSubscriptions')
+    .filter((r) => r.pushEndpoint === pushEndpoint)
+    .filter((r) => (date ? r.date === date : true))
+    .slice()
+    .sort(
+      (a, b) =>
+        String(a.date).localeCompare(String(b.date)) ||
+        String(a.departureTime).localeCompare(String(b.departureTime))
+    );
+}
+
+async function listSubscriptionsForRoute(routeId, date, departureId) {
+  return coll('shuttleDepartureSubscriptions')
+    .filter((r) => r.routeId === routeId && r.date === date)
+    .filter((r) => (departureId ? r.departureId === departureId : true))
+    .slice()
+    .sort((a, b) => String(a.departureTime).localeCompare(String(b.departureTime)));
+}
+
+/**
+ * Subscriptions whose departure is within leadMinutes of `currentHhmm` and
+ * whose pre-departure alert has not been sent yet. Departures already in the
+ * past are excluded, so a restart never fires a burst of stale alerts.
+ */
+async function listDueDepartureSubscriptions(date, currentHhmm) {
+  const nowMin = hhmmToMinutes(currentHhmm);
+  if (nowMin == null) return [];
+  return coll('shuttleDepartureSubscriptions')
+    .filter((r) => r.date === date && !r.notifiedLeadAt)
+    .filter((r) => {
+      const dep = hhmmToMinutes(r.departureTime);
+      if (dep == null) return false;
+      const delta = dep - nowMin;
+      return delta >= 0 && delta <= (r.leadMinutes == null ? 15 : Number(r.leadMinutes));
+    })
+    .slice()
+    .sort((a, b) => String(a.departureTime).localeCompare(String(b.departureTime)));
+}
+
+async function markDepartureSubscriptionNotified(id, patch) {
+  const p = patch || {};
+  const row = coll('shuttleDepartureSubscriptions').find((r) => r.id === id);
+  if (!row) return null;
+  if (p.notifiedLeadAt !== undefined) {
+    row.notifiedLeadAt = p.notifiedLeadAt || new Date().toISOString();
+  }
+  if (p.lastNotifiedStatus !== undefined) {
+    row.lastNotifiedStatus = p.lastNotifiedStatus || null;
+  }
+  persist();
+  return row;
+}
+
 
 module.exports = {
   backend,
@@ -831,4 +1588,38 @@ module.exports = {
   addMatchday,
   updateMatchday,
   deleteMatchday,
+  upsertClientProfile,
+  getClientProfileByEmail,
+  getClientProfileByAcr,
+  createProfileCorrectionRequest,
+  listProfileCorrectionRequests,
+  decideProfileCorrectionRequest,
+  listMatches,
+  getMatchById,
+  upsertMatch,
+  listInventoryByMatch,
+  getInventorySpotById,
+  upsertInventorySpot,
+  createSeatingPppBooking,
+  cancelSeatingPppBooking,
+  listBookingsForClient,
+  listAllBookings,
+  countConfirmedBookingsForSpot,
+  createVappRequest,
+  cancelVappRequest,
+  listVappsForClient,
+  listAllVapps,
+  decideVappRequest,
+  upsertVappQuota,
+  getVappQuotaAndUsage,
+  listTrainingSessions,
+  createTrainingSession,
+  updateTrainingSession,
+  deleteTrainingSession,
+  upsertDepartureSubscription,
+  deleteDepartureSubscription,
+  listDepartureSubscriptionsByEndpoint,
+  listSubscriptionsForRoute,
+  listDueDepartureSubscriptions,
+  markDepartureSubscriptionNotified,
 };

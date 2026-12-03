@@ -124,7 +124,194 @@ async function init() {
   matchdaySchema.index({ venueId: 1, date: 1 }, { unique: true });
   const Matchday = model('Matchday', matchdaySchema);
 
-  models = { Meta, Location, User, Voucher, News, Press, Transport, Category, Team, Room, Settings, Tab, Audit, PushSubscription, VoucherLog, StaffAccount, StaffSession, VenueQuota, Matchday };
+  // ---- Media Hub feature expansion models ----------------------------------
+  // Partial unique indexes mirror the Postgres partial indexes. Mongo's
+  // partialFilterExpression supports equality but NOT $in, so the
+  // "one active VAPP per client per match" rule (PENDING *or* APPROVED) cannot
+  // be expressed as an index here and is enforced in createVappRequest /
+  // decideVappRequest instead — see those functions.
+
+  const clientProfileSchema = new Schema({
+    accreditationNumber: { type: String, unique: true },
+    // UNIQUE, matching Postgres: one address belongs to one accreditation.
+    // Mongoose adds indexes but never drops or alters them, so a database
+    // created before this change keeps the old non-unique index until
+    // syncIndexes() runs; the application check in upsertClientProfile below
+    // holds the rule either way.
+    email: { type: String, unique: true },
+    fullName: { type: String, default: '' },
+    organization: { type: String, default: '' },
+    category: { type: String, default: '' },
+    priorityTier: { type: Number, default: 99 },
+    isPhotographer: { type: Boolean, default: false },
+    lockerCode: { type: String, default: null },
+    lockerVenueId: { type: String, default: null },
+    giftCollected: { type: Boolean, default: false },
+    giftCollectedAt: { type: String, default: null },
+    photoBibNumber: { type: String, default: null },
+    meoSyncedAt: { type: String, default: null },
+    rawMeoPayload: { type: Object, default: {} },
+    updatedAt: String,
+  }, opts);
+  const ClientProfile = model('ClientProfile', clientProfileSchema);
+
+  const correctionSchema = new Schema({
+    id: { type: String, unique: true },
+    accreditationNumber: { type: String, index: true },
+    email: { type: String, default: '' },
+    fieldName: String,
+    currentValue: { type: String, default: null },
+    requestedValue: String,
+    reason: { type: String, default: '' },
+    submittedByRole: { type: String, default: 'client' },
+    submittedByActor: { type: String, default: '' },
+    status: { type: String, default: 'PENDING', index: true },
+    reviewedBy: { type: String, default: null },
+    reviewedAt: { type: String, default: null },
+    reviewNote: { type: String, default: null },
+    createdAt: String,
+  }, opts);
+  // Mirrors uq_pending_correction_per_field.
+  correctionSchema.index(
+    { accreditationNumber: 1, fieldName: 1 },
+    { unique: true, partialFilterExpression: { status: 'PENDING' } }
+  );
+  const ProfileCorrection = model('ProfileCorrection', correctionSchema);
+
+  const matchSchema = new Schema({
+    id: { type: String, unique: true },
+    matchCode: { type: String, unique: true },
+    homeTeam: { type: String, default: '' },
+    awayTeam: { type: String, default: '' },
+    venueId: { type: String, index: true },
+    matchDate: { type: String, index: true },
+    kickoffAt: { type: String, default: null },
+    bookingStatus: { type: String, default: 'OPEN' },
+    createdAt: String,
+    updatedAt: String,
+  }, opts);
+  const Match = model('Match', matchSchema);
+
+  const inventorySchema = new Schema({
+    id: { type: String, unique: true },
+    matchId: { type: String, index: true },
+    venueId: String,
+    inventoryType: String,
+    sectionOrZone: { type: String, default: '' },
+    positionCode: String,
+    allowedCategories: { type: Array, default: [] },
+    minPriorityTier: { type: Number, default: 99 },
+    capacity: { type: Number, default: 1 },
+    status: { type: String, default: 'OPEN' },
+  }, opts);
+  inventorySchema.index({ matchId: 1, inventoryType: 1, positionCode: 1 }, { unique: true });
+  const SeatingInventory = model('SeatingInventory', inventorySchema);
+
+  const bookingSchema = new Schema({
+    id: { type: String, unique: true },
+    matchId: { type: String, index: true },
+    inventoryId: { type: String, index: true },
+    inventoryType: String,
+    accreditationNumber: { type: String, index: true },
+    email: { type: String, default: '' },
+    categorySnapshot: { type: String, default: '' },
+    prioritySnapshot: { type: Number, default: 99 },
+    slotIndex: { type: Number, default: 0 },
+    status: { type: String, default: 'CONFIRMED' },
+    createdAt: String,
+    updatedAt: String,
+  }, opts);
+  // Mirrors uq_confirmed_inventory_slot: one confirmed booking per SLOT, so a
+  // capacity-N spot really holds N. Indexing inventoryId alone would cap every
+  // spot at one booking whatever its capacity said.
+  //
+  // NOTE: a database that already built the single-field index keeps it until
+  // syncIndexes() runs — mongoose adds indexes but never drops ones it no
+  // longer declares.
+  bookingSchema.index(
+    { inventoryId: 1, slotIndex: 1 },
+    { unique: true, partialFilterExpression: { status: 'CONFIRMED' } }
+  );
+  // Mirrors uq_confirmed_acr_match_type.
+  bookingSchema.index(
+    { matchId: 1, accreditationNumber: 1, inventoryType: 1 },
+    { unique: true, partialFilterExpression: { status: 'CONFIRMED' } }
+  );
+  const SeatingBooking = model('SeatingBooking', bookingSchema);
+
+  const vappQuotaSchema = new Schema({
+    id: { type: String, unique: true },
+    matchId: String,
+    venueId: String,
+    parkingZoneCode: String,
+    category: { type: String, default: '' },
+    allocatedLimit: { type: Number, default: 0 },
+    createdAt: String,
+    updatedAt: String,
+  }, opts);
+  vappQuotaSchema.index(
+    { matchId: 1, venueId: 1, parkingZoneCode: 1, category: 1 },
+    { unique: true }
+  );
+  const VappQuota = model('VappQuota', vappQuotaSchema);
+
+  const vappRequestSchema = new Schema({
+    id: { type: String, unique: true },
+    matchId: { type: String, index: true },
+    venueId: String,
+    accreditationNumber: { type: String, index: true },
+    email: { type: String, default: '' },
+    categorySnapshot: { type: String, default: '' },
+    prioritySnapshot: { type: Number, default: 99 },
+    parkingZoneCode: String,
+    vehiclePlate: { type: String, default: null },
+    notes: { type: String, default: '' },
+    status: { type: String, default: 'PENDING', index: true },
+    reviewedBy: { type: String, default: null },
+    reviewedAt: { type: String, default: null },
+    decisionNote: { type: String, default: null },
+    createdAt: String,
+    updatedAt: String,
+  }, opts);
+  const VappRequest = model('VappRequest', vappRequestSchema);
+
+  const trainingSchema = new Schema({
+    id: { type: String, unique: true },
+    date: { type: String, index: true },
+    startTime: { type: String, default: '' },
+    endTime: { type: String, default: '' },
+    teamName: { type: String, default: '' },
+    locationId: { type: String, index: true },
+    accessType: { type: String, default: 'FIRST_15_MIN' },
+    notes: { type: String, default: '' },
+    translations: { type: Object, default: {} },
+    status: { type: String, default: 'SCHEDULED' },
+    createdAt: String,
+    updatedAt: String,
+  }, opts);
+  const TrainingSession = model('TrainingSession', trainingSchema);
+
+  const departureSubSchema = new Schema({
+    id: { type: String, unique: true },
+    pushEndpoint: { type: String, index: true },
+    accreditationNumber: { type: String, default: null },
+    date: { type: String, index: true },
+    routeId: String,
+    departureId: String,
+    departureTime: String,
+    leadMinutes: { type: Number, default: 15 },
+    notifiedLeadAt: { type: String, default: null },
+    lastNotifiedStatus: { type: String, default: null },
+    createdAt: String,
+  }, opts);
+  departureSubSchema.index(
+    { pushEndpoint: 1, date: 1, routeId: 1, departureId: 1 },
+    { unique: true }
+  );
+  departureSubSchema.index({ routeId: 1, date: 1 });
+  const DepartureSubscription = model('DepartureSubscription', departureSubSchema);
+
+  models = { Meta, Location, User, Voucher, News, Press, Transport, Category, Team, Room, Settings, Tab, Audit, PushSubscription, VoucherLog, StaffAccount, StaffSession, VenueQuota, Matchday, ClientProfile, ProfileCorrection, Match, SeatingInventory, SeatingBooking, VappQuota, VappRequest, TrainingSession, DepartureSubscription };
 
   // Ensure indexes (incl. the unique voucher constraint) are built.
   await Promise.all(Object.values(models).map((m) => m.init()));
@@ -486,7 +673,11 @@ async function savePushSubscription(sub) {
 
 async function deletePushSubscription(endpoint) {
   const r = await models.PushSubscription.deleteOne({ endpoint });
-  return r.deletedCount > 0;
+  if (!r.deletedCount) return false;
+  // Mirrors ON DELETE CASCADE: a browser that unsubscribes from push leaves no
+  // departure alerts behind that could never be delivered.
+  await models.DepartureSubscription.deleteMany({ pushEndpoint: endpoint });
+  return true;
 }
 
 // ---- voucher logs (transactional audit trail) --------------------------------
@@ -652,6 +843,703 @@ async function deleteMatchday(id) {
   return r.deletedCount > 0;
 }
 
+// =============================================================================
+//  Media Hub feature expansion — Client Hub, bookings, VAPPs, training, shuttles
+//
+//  Uniqueness parity with Postgres: most partial unique indexes are declared on
+//  the schemas in init(). The one rule Mongo cannot index (an *active* VAPP is
+//  PENDING **or** APPROVED, and partialFilterExpression rejects $in) is enforced
+//  in application code below, throwing the same VAPP_ALREADY_ACTIVE code.
+// =============================================================================
+
+/** Short random id with a domain prefix, matching the VQ-/MD- style above. */
+function rid(prefix) {
+  return prefix + '-' + Math.random().toString(36).slice(2, 10).toUpperCase();
+}
+
+/** Throw a domain error carrying a machine-readable code. */
+function fail(code) {
+  const e = new Error(code);
+  e.code = code;
+  throw e;
+}
+
+/** 'HH:mm' -> minutes since midnight; null when unparseable. */
+function hhmmToMinutes(hhmm) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || '').trim());
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h > 23 || min > 59) return null;
+  return h * 60 + min;
+}
+
+/**
+ * Profile fields a correction request may target, mapped to the stored property.
+ * Server-side whitelist: an approved request can only ever write one of these,
+ * so a crafted fieldName can never reach priorityTier or isPhotographer.
+ */
+const CORRECTABLE_FIELDS = {
+  full_name: 'fullName',
+  organization: 'organization',
+  category: 'category',
+  locker_code: 'lockerCode',
+  gift_collected: 'giftCollected',
+  photo_bib_number: 'photoBibNumber',
+};
+
+const VAPP_ACTIVE = ['PENDING', 'APPROVED'];
+
+/** Map a Mongo duplicate-key error to a domain code, else re-throw. */
+function mapDup(err, code) {
+  if (err && err.code === 11000) fail(code);
+  throw err;
+}
+
+// ---- client profiles --------------------------------------------------------
+
+async function upsertClientProfile(profile) {
+  const p = profile || {};
+  const now = new Date().toISOString();
+  const acr = String(p.accreditationNumber || '').trim();
+  const email = String(p.email || '').trim().toLowerCase();
+
+  // Checked in application code as well as by the index, because an existing
+  // database may still carry the old non-unique index (see the schema above).
+  const clash = await models.ClientProfile.findOne({
+    email,
+    accreditationNumber: { $ne: acr },
+  }).lean();
+  if (clash) throw emailConflictError(email, acr, clash.accreditationNumber);
+
+  try {
+    return await upsertClientProfileDoc(p, acr, email, now);
+  } catch (err) {
+    if (err && err.code === 11000 && JSON.stringify(err.keyPattern || {}).includes('email')) {
+      throw emailConflictError(email, acr, null);
+    }
+    throw err;
+  }
+}
+
+/**
+ * The EMAIL_CONFLICT error, carrying both sides of the clash so a sync log or
+ * an admin screen can name them without a second round trip.
+ */
+function emailConflictError(email, attemptedAcr, heldByAcr) {
+  const e = new Error('EMAIL_CONFLICT');
+  e.code = 'EMAIL_CONFLICT';
+  e.conflict = {
+    field: 'email',
+    email,
+    attemptedAccreditationNumber: attemptedAcr,
+    heldByAccreditationNumber: heldByAcr || null,
+  };
+  return e;
+}
+
+async function upsertClientProfileDoc(p, acr, email, now) {
+  const doc = await models.ClientProfile.findOneAndUpdate(
+    { accreditationNumber: acr },
+    {
+      $set: {
+        email,
+        fullName: p.fullName || '',
+        organization: p.organization || '',
+        category: p.category || '',
+        priorityTier: p.priorityTier == null ? 99 : Number(p.priorityTier),
+        isPhotographer: p.isPhotographer === true,
+        lockerCode: p.lockerCode || null,
+        lockerVenueId: p.lockerVenueId || null,
+        giftCollected: p.giftCollected === true,
+        giftCollectedAt: p.giftCollectedAt || null,
+        photoBibNumber: p.photoBibNumber || null,
+        meoSyncedAt: p.meoSyncedAt || now,
+        rawMeoPayload: p.rawMeoPayload || {},
+        updatedAt: now,
+      },
+    },
+    { upsert: true, new: true }
+  ).lean();
+  return strip(doc);
+}
+
+async function getClientProfileByEmail(email) {
+  const doc = await models.ClientProfile.findOne({
+    email: String(email || '').trim().toLowerCase(),
+  }).lean();
+  return strip(doc);
+}
+
+async function getClientProfileByAcr(accreditationNumber) {
+  const doc = await models.ClientProfile.findOne({
+    accreditationNumber: String(accreditationNumber || '').trim(),
+  }).lean();
+  return strip(doc);
+}
+
+// ---- profile correction requests -------------------------------------------
+
+async function createProfileCorrectionRequest(request) {
+  const r = request || {};
+  try {
+    const doc = await models.ProfileCorrection.create({
+      id: r.id || rid('CPR'),
+      accreditationNumber: String(r.accreditationNumber || '').trim(),
+      email: String(r.email || '').trim().toLowerCase(),
+      fieldName: String(r.fieldName || ''),
+      currentValue: r.currentValue == null ? null : String(r.currentValue),
+      requestedValue: String(r.requestedValue == null ? '' : r.requestedValue),
+      reason: r.reason || '',
+      submittedByRole: r.submittedByRole || 'client',
+      submittedByActor: r.submittedByActor || '',
+      status: 'PENDING',
+      reviewedBy: null,
+      reviewedAt: null,
+      reviewNote: null,
+      createdAt: new Date().toISOString(),
+    });
+    return strip(doc.toObject());
+  } catch (err) {
+    return mapDup(err, 'CORRECTION_ALREADY_PENDING');
+  }
+}
+
+async function listProfileCorrectionRequests(filter) {
+  filter = filter || {};
+  const where = {};
+  if (filter.status) where.status = filter.status;
+  if (filter.accreditationNumber) where.accreditationNumber = filter.accreditationNumber;
+  const docs = await models.ProfileCorrection.find(where).sort({ createdAt: -1 }).lean();
+  return docs.map(strip);
+}
+
+/**
+ * Approve or reject a correction request. The status flip is a conditional
+ * update on status: 'PENDING', so two admins deciding at once cannot both apply
+ * the change — the loser gets null. On APPROVED the whitelisted profile field is
+ * then written. Returns null when the id doesn't exist or is no longer PENDING.
+ */
+async function decideProfileCorrectionRequest(id, { status, reviewedBy, reviewNote }) {
+  const next = String(status || '').toUpperCase();
+  if (next !== 'APPROVED' && next !== 'REJECTED') fail('INVALID_STATUS');
+
+  const pending = await models.ProfileCorrection.findOne({ id, status: 'PENDING' }).lean();
+  if (!pending) return null;
+
+  if (next === 'APPROVED' && !CORRECTABLE_FIELDS[pending.fieldName]) fail('INVALID_FIELD');
+
+  const now = new Date().toISOString();
+  const doc = await models.ProfileCorrection.findOneAndUpdate(
+    { id, status: 'PENDING' },
+    { $set: { status: next, reviewedBy: reviewedBy || null, reviewedAt: now, reviewNote: reviewNote || null } },
+    { new: true }
+  ).lean();
+  if (!doc) return null; // lost the race to another admin
+
+  if (next === 'APPROVED') {
+    const prop = CORRECTABLE_FIELDS[pending.fieldName];
+    const set = { updatedAt: now };
+    if (prop === 'giftCollected') {
+      const truthy = /^(true|1|yes|y)$/i.test(String(pending.requestedValue || '').trim());
+      set.giftCollected = truthy;
+      set.giftCollectedAt = truthy ? now : null;
+    } else {
+      set[prop] = pending.requestedValue;
+    }
+    await models.ClientProfile.updateOne(
+      { accreditationNumber: pending.accreditationNumber },
+      { $set: set }
+    );
+  }
+
+  return strip(doc);
+}
+
+// ---- matches ----------------------------------------------------------------
+
+async function listMatches(filter) {
+  filter = filter || {};
+  const where = {};
+  if (filter.date) where.matchDate = filter.date;
+  if (filter.venueId) where.venueId = filter.venueId;
+  const docs = await models.Match.find(where)
+    .sort({ matchDate: 1, kickoffAt: 1, matchCode: 1 })
+    .lean();
+  return docs.map(strip);
+}
+
+async function getMatchById(id) {
+  const doc = await models.Match.findOne({ id }).lean();
+  return strip(doc);
+}
+
+async function upsertMatch(match) {
+  const m = match || {};
+  try {
+    return await upsertMatchDoc(m);
+  } catch (err) {
+    // matchCode is UNIQUE, matching Postgres.
+    if (err && err.code === 11000) fail('MATCH_CODE_TAKEN');
+    throw err;
+  }
+}
+
+async function upsertMatchDoc(m) {
+  const now = new Date().toISOString();
+  const set = { updatedAt: now };
+  for (const [key, value] of Object.entries({
+    matchCode: m.matchCode,
+    homeTeam: m.homeTeam,
+    awayTeam: m.awayTeam,
+    venueId: m.venueId,
+    matchDate: m.matchDate,
+    bookingStatus: m.bookingStatus,
+  })) {
+    if (value !== undefined && value !== null) set[key] = value;
+  }
+  if (m.kickoffAt !== undefined) set.kickoffAt = m.kickoffAt || null;
+
+  const doc = await models.Match.findOneAndUpdate(
+    { id: m.id || rid('MT') },
+    { $set: set, $setOnInsert: { createdAt: now } },
+    { upsert: true, new: true, setDefaultsOnInsert: true }
+  ).lean();
+  return strip(doc);
+}
+
+// ---- tribune / PPP inventory ------------------------------------------------
+
+async function listInventoryByMatch(matchId, inventoryType) {
+  const where = { matchId };
+  if (inventoryType) where.inventoryType = inventoryType;
+  const docs = await models.SeatingInventory.find(where)
+    .sort({ inventoryType: 1, sectionOrZone: 1, positionCode: 1 })
+    .lean();
+  return docs.map(strip);
+}
+
+async function getInventorySpotById(id) {
+  const doc = await models.SeatingInventory.findOne({ id }).lean();
+  return strip(doc);
+}
+
+async function upsertInventorySpot(spot) {
+  const s = spot || {};
+  try {
+    return await upsertInventorySpotDoc(s);
+  } catch (err) {
+    // The unique index on (matchId, inventoryType, positionCode), which is
+    // uq_inventory_spot on Postgres.
+    if (err && err.code === 11000) fail('SPOT_EXISTS');
+    throw err;
+  }
+}
+
+async function upsertInventorySpotDoc(s) {
+  const doc = await models.SeatingInventory.findOneAndUpdate(
+    { id: s.id || rid('INV') },
+    {
+      $set: {
+        matchId: s.matchId,
+        venueId: s.venueId,
+        inventoryType: s.inventoryType,
+        sectionOrZone: s.sectionOrZone || '',
+        positionCode: s.positionCode,
+        allowedCategories: Array.isArray(s.allowedCategories) ? s.allowedCategories : [],
+        minPriorityTier: s.minPriorityTier == null ? 99 : Number(s.minPriorityTier),
+        capacity: s.capacity == null ? 1 : Number(s.capacity),
+        status: s.status || 'OPEN',
+      },
+    },
+    { upsert: true, new: true, setDefaultsOnInsert: true }
+  ).lean();
+  return strip(doc);
+}
+
+// ---- tribune / PPP bookings -------------------------------------------------
+
+/**
+ * Create a CONFIRMED booking. The two partial unique indexes arbitrate under
+ * concurrency; the capacity > 1 ceiling (which no index can express) is checked
+ * here first.
+ */
+async function createSeatingPppBooking(booking) {
+  const b = booking || {};
+
+  const id = b.id || rid('BKG');
+  const spot = await models.SeatingInventory.findOne({ id: b.inventoryId }).lean();
+  const capacity = Math.max(1, Number((spot && spot.capacity) || 1));
+  const now = new Date().toISOString();
+
+  // Claim the lowest free slot; the partial unique index on
+  // (inventoryId, slotIndex) arbitrates the race for the last one. Counting
+  // first and inserting second would not be enough: between the count and the
+  // insert another client can take the slot.
+  for (let slot = 0; slot < capacity; slot += 1) {
+    try {
+      const doc = await models.SeatingBooking.create({
+        id,
+        matchId: b.matchId,
+        inventoryId: b.inventoryId,
+        inventoryType: b.inventoryType,
+        accreditationNumber: b.accreditationNumber,
+        email: String(b.email || '').trim().toLowerCase(),
+        categorySnapshot: b.categorySnapshot || '',
+        prioritySnapshot: b.prioritySnapshot == null ? 99 : Number(b.prioritySnapshot),
+        slotIndex: slot,
+        status: 'CONFIRMED',
+        createdAt: now,
+        updatedAt: now,
+      });
+      return strip(doc.toObject());
+    } catch (err) {
+      // Which index fired tells us which rule was broken.
+      if (err && err.code === 11000) {
+        const key = JSON.stringify(err.keyPattern || {});
+        if (key.includes('accreditationNumber')) fail('ALREADY_BOOKED');
+        if (key.includes('slotIndex')) continue; // that slot just went; try the next
+        fail('ALREADY_BOOKED');
+      }
+      throw err;
+    }
+  }
+  fail('SPOT_FULL');
+}
+
+/** Cancel own booking. Scoped by accreditation so a client can't cancel another's. */
+async function cancelSeatingPppBooking(id, accreditationNumber) {
+  const now = new Date().toISOString();
+  const doc = await models.SeatingBooking.findOneAndUpdate(
+    { id, accreditationNumber, status: 'CONFIRMED' },
+    { $set: { status: 'CANCELLED', updatedAt: now } },
+    { new: true }
+  ).lean();
+  return strip(doc);
+}
+
+async function listBookingsForClient(accreditationNumber) {
+  const docs = await models.SeatingBooking.find({ accreditationNumber })
+    .sort({ createdAt: -1 })
+    .lean();
+  return docs.map(strip);
+}
+
+async function listAllBookings(filter) {
+  filter = filter || {};
+  const where = {};
+  if (filter.matchId) where.matchId = filter.matchId;
+  if (filter.inventoryType) where.inventoryType = filter.inventoryType;
+  const docs = await models.SeatingBooking.find(where).sort({ createdAt: -1 }).lean();
+  return docs.map(strip);
+}
+
+/** Confirmed bookings held against one inventory spot — the capacity check. */
+async function countConfirmedBookingsForSpot(inventoryId) {
+  return models.SeatingBooking.countDocuments({ inventoryId, status: 'CONFIRMED' });
+}
+
+// ---- match VAPPs ------------------------------------------------------------
+
+async function createVappRequest(request) {
+  const r = request || {};
+
+  // Mirrors uq_active_vapp_per_match, which Mongo cannot express as an index.
+  const active = await models.VappRequest.countDocuments({
+    matchId: r.matchId,
+    accreditationNumber: r.accreditationNumber,
+    status: { $in: VAPP_ACTIVE },
+  });
+  if (active > 0) fail('VAPP_ALREADY_ACTIVE');
+
+  const now = new Date().toISOString();
+  const doc = await models.VappRequest.create({
+    id: r.id || rid('VAPP'),
+    matchId: r.matchId,
+    venueId: r.venueId,
+    accreditationNumber: r.accreditationNumber,
+    email: String(r.email || '').trim().toLowerCase(),
+    categorySnapshot: r.categorySnapshot || '',
+    prioritySnapshot: r.prioritySnapshot == null ? 99 : Number(r.prioritySnapshot),
+    parkingZoneCode: r.parkingZoneCode,
+    vehiclePlate: r.vehiclePlate || null,
+    notes: r.notes || '',
+    status: 'PENDING',
+    reviewedBy: null,
+    reviewedAt: null,
+    decisionNote: null,
+    createdAt: now,
+    updatedAt: now,
+  });
+  return strip(doc.toObject());
+}
+
+async function cancelVappRequest(id, accreditationNumber) {
+  const now = new Date().toISOString();
+  const doc = await models.VappRequest.findOneAndUpdate(
+    { id, accreditationNumber, status: 'PENDING' },
+    { $set: { status: 'CANCELLED', updatedAt: now } },
+    { new: true }
+  ).lean();
+  return strip(doc);
+}
+
+async function listVappsForClient(accreditationNumber) {
+  const docs = await models.VappRequest.find({ accreditationNumber })
+    .sort({ createdAt: -1 })
+    .lean();
+  return docs.map(strip);
+}
+
+async function listAllVapps(filter) {
+  filter = filter || {};
+  const where = {};
+  if (filter.matchId) where.matchId = filter.matchId;
+  if (filter.status) where.status = filter.status;
+  const docs = await models.VappRequest.find(where).sort({ createdAt: -1 }).lean();
+  return docs.map(strip);
+}
+
+async function decideVappRequest(id, { status, reviewedBy, decisionNote }) {
+  const next = String(status || '').toUpperCase();
+  if (next !== 'APPROVED' && next !== 'REJECTED') fail('INVALID_STATUS');
+
+  const pending = await models.VappRequest.findOne({ id, status: 'PENDING' }).lean();
+  if (!pending) return null;
+
+  // Approving must not create a second active VAPP for the same client+match.
+  if (next === 'APPROVED') {
+    const clash = await models.VappRequest.countDocuments({
+      id: { $ne: id },
+      matchId: pending.matchId,
+      accreditationNumber: pending.accreditationNumber,
+      status: { $in: VAPP_ACTIVE },
+    });
+    if (clash > 0) fail('VAPP_ALREADY_ACTIVE');
+  }
+
+  const now = new Date().toISOString();
+  const doc = await models.VappRequest.findOneAndUpdate(
+    { id, status: 'PENDING' },
+    {
+      $set: {
+        status: next,
+        reviewedBy: reviewedBy || null,
+        reviewedAt: now,
+        decisionNote: decisionNote || null,
+        updatedAt: now,
+      },
+    },
+    { new: true }
+  ).lean();
+  return strip(doc);
+}
+
+async function upsertVappQuota(quota) {
+  const v = quota || {};
+  const now = new Date().toISOString();
+  const doc = await models.VappQuota.findOneAndUpdate(
+    {
+      matchId: v.matchId,
+      venueId: v.venueId,
+      parkingZoneCode: v.parkingZoneCode,
+      category: v.category || '',
+    },
+    {
+      $set: { allocatedLimit: Math.max(0, Number(v.allocatedLimit || 0)), updatedAt: now },
+      $setOnInsert: { id: v.id || rid('VQT'), createdAt: now },
+    },
+    { upsert: true, new: true }
+  ).lean();
+  return strip(doc);
+}
+
+/**
+ * Resolve the applicable quota and its live usage for a match/venue/zone.
+ * A category-specific row wins over the zone-wide row (category ''). Usage is
+ * counted from vapp requests (PENDING + APPROVED) so it can never drift.
+ *
+ * @returns {{limit: number|null, used: number, remaining: number|null, scope: string}}
+ */
+async function getVappQuotaAndUsage(matchId, venueId, parkingZoneCode, category) {
+  const cat = category || '';
+  const base = { matchId, venueId, parkingZoneCode };
+  let quota = null;
+  if (cat) {
+    quota = await models.VappQuota.findOne({ ...base, category: cat }).lean();
+  }
+  if (!quota) {
+    quota = await models.VappQuota.findOne({ ...base, category: '' }).lean();
+  }
+
+  const scoped = !!(quota && (quota.category || '') !== '');
+  const where = { ...base, status: { $in: VAPP_ACTIVE } };
+  if (scoped) where.categorySnapshot = quota.category;
+  const used = await models.VappRequest.countDocuments(where);
+
+  const limit = quota ? quota.allocatedLimit : null;
+  return {
+    limit,
+    used,
+    remaining: limit == null ? null : Math.max(0, limit - used),
+    scope: quota ? (scoped ? 'CATEGORY' : 'ZONE') : 'UNLIMITED',
+  };
+}
+
+// ---- training sites schedule -----------------------------------------------
+
+async function listTrainingSessions(filter) {
+  filter = filter || {};
+  const where = {};
+  if (filter.date) where.date = filter.date;
+  if (filter.locationId) where.locationId = filter.locationId;
+  if (filter.team) where.teamName = filter.team;
+  const docs = await models.TrainingSession.find(where)
+    .sort({ date: 1, startTime: 1, teamName: 1 })
+    .lean();
+  return docs.map(strip);
+}
+
+async function createTrainingSession(session) {
+  const s = session || {};
+  const now = new Date().toISOString();
+  const doc = await models.TrainingSession.create({
+    id: s.id || rid('TRS'),
+    date: s.date,
+    startTime: s.startTime || '',
+    endTime: s.endTime || '',
+    teamName: s.teamName || '',
+    locationId: s.locationId,
+    accessType: s.accessType || 'FIRST_15_MIN',
+    notes: s.notes || '',
+    translations: s.translations || {},
+    status: s.status || 'SCHEDULED',
+    createdAt: now,
+    updatedAt: now,
+  });
+  return strip(doc.toObject());
+}
+
+async function updateTrainingSession(id, patch) {
+  const p = patch || {};
+  const set = {};
+  for (const key of [
+    'date',
+    'startTime',
+    'endTime',
+    'teamName',
+    'locationId',
+    'accessType',
+    'notes',
+    'status',
+    'translations',
+  ]) {
+    if (p[key] !== undefined) set[key] = p[key];
+  }
+  set.updatedAt = new Date().toISOString();
+  const doc = await models.TrainingSession.findOneAndUpdate({ id }, { $set: set }, { new: true }).lean();
+  return strip(doc);
+}
+
+async function deleteTrainingSession(id) {
+  const res = await models.TrainingSession.deleteOne({ id });
+  return res.deletedCount > 0;
+}
+
+// ---- shuttle departure push subscriptions ----------------------------------
+
+async function upsertDepartureSubscription(sub) {
+  const s = sub || {};
+  // Mirrors the FK to push_subscriptions(endpoint) on Postgres. Mongo has no
+  // foreign keys, so the check lives here.
+  const known = await models.PushSubscription.findOne({ endpoint: s.pushEndpoint }).lean();
+  if (!known) fail('UNKNOWN_PUSH_ENDPOINT');
+  const doc = await models.DepartureSubscription.findOneAndUpdate(
+    {
+      pushEndpoint: s.pushEndpoint,
+      date: s.date,
+      routeId: s.routeId,
+      departureId: s.departureId,
+    },
+    {
+      $set: {
+        departureTime: s.departureTime,
+        leadMinutes: s.leadMinutes == null ? 15 : Number(s.leadMinutes),
+        accreditationNumber: s.accreditationNumber || null,
+        // Re-tracking clears the sent marker so the alert can fire again.
+        notifiedLeadAt: null,
+      },
+      $setOnInsert: { id: s.id || rid('DSUB'), createdAt: new Date().toISOString() },
+    },
+    { upsert: true, new: true }
+  ).lean();
+  return strip(doc);
+}
+
+/** Untrack. Scoped by endpoint so one browser can't delete another's tracking. */
+async function deleteDepartureSubscription(id, pushEndpoint) {
+  const res = await models.DepartureSubscription.deleteOne({ id, pushEndpoint });
+  return res.deletedCount > 0;
+}
+
+async function listDepartureSubscriptionsByEndpoint(pushEndpoint, date) {
+  const where = { pushEndpoint };
+  if (date) where.date = date;
+  const docs = await models.DepartureSubscription.find(where)
+    .sort({ date: 1, departureTime: 1 })
+    .lean();
+  return docs.map(strip);
+}
+
+async function listSubscriptionsForRoute(routeId, date, departureId) {
+  const where = { routeId, date };
+  if (departureId) where.departureId = departureId;
+  const docs = await models.DepartureSubscription.find(where).sort({ departureTime: 1 }).lean();
+  return docs.map(strip);
+}
+
+/**
+ * Subscriptions whose departure is within leadMinutes of `currentHhmm` and
+ * whose pre-departure alert has not been sent yet. Departures already in the
+ * past are excluded, so a restart never fires a burst of stale alerts.
+ *
+ * The lead-window comparison is per-row (leadMinutes varies), so it is applied
+ * in JS after narrowing on the indexed date + not-yet-notified fields.
+ */
+async function listDueDepartureSubscriptions(date, currentHhmm) {
+  const nowMin = hhmmToMinutes(currentHhmm);
+  if (nowMin == null) return [];
+  const docs = await models.DepartureSubscription.find({
+    date,
+    notifiedLeadAt: null,
+  })
+    .sort({ departureTime: 1 })
+    .lean();
+  return docs
+    .filter((r) => {
+      const dep = hhmmToMinutes(r.departureTime);
+      if (dep == null) return false;
+      const delta = dep - nowMin;
+      return delta >= 0 && delta <= (r.leadMinutes == null ? 15 : Number(r.leadMinutes));
+    })
+    .map(strip);
+}
+
+async function markDepartureSubscriptionNotified(id, patch) {
+  const p = patch || {};
+  const set = {};
+  if (p.notifiedLeadAt !== undefined) {
+    set.notifiedLeadAt = p.notifiedLeadAt || new Date().toISOString();
+  }
+  if (p.lastNotifiedStatus !== undefined) {
+    set.lastNotifiedStatus = p.lastNotifiedStatus || null;
+  }
+  if (!Object.keys(set).length) return null;
+  const doc = await models.DepartureSubscription.findOneAndUpdate({ id }, { $set: set }, { new: true }).lean();
+  return strip(doc);
+}
+
+
 module.exports = {
   backend,
   init,
@@ -733,4 +1621,38 @@ module.exports = {
   addMatchday,
   updateMatchday,
   deleteMatchday,
+  upsertClientProfile,
+  getClientProfileByEmail,
+  getClientProfileByAcr,
+  createProfileCorrectionRequest,
+  listProfileCorrectionRequests,
+  decideProfileCorrectionRequest,
+  listMatches,
+  getMatchById,
+  upsertMatch,
+  listInventoryByMatch,
+  getInventorySpotById,
+  upsertInventorySpot,
+  createSeatingPppBooking,
+  cancelSeatingPppBooking,
+  listBookingsForClient,
+  listAllBookings,
+  countConfirmedBookingsForSpot,
+  createVappRequest,
+  cancelVappRequest,
+  listVappsForClient,
+  listAllVapps,
+  decideVappRequest,
+  upsertVappQuota,
+  getVappQuotaAndUsage,
+  listTrainingSessions,
+  createTrainingSession,
+  updateTrainingSession,
+  deleteTrainingSession,
+  upsertDepartureSubscription,
+  deleteDepartureSubscription,
+  listDepartureSubscriptionsByEndpoint,
+  listSubscriptionsForRoute,
+  listDueDepartureSubscriptions,
+  markDepartureSubscriptionNotified,
 };
