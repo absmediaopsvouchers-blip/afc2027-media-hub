@@ -11,7 +11,7 @@
        the daily voucher limits must be enforced server-side).
    ========================================================================== */
 
-const CACHE = 'media-hub-v43';
+const CACHE = 'media-hub-v44';
 
 // SVG country flags for the press-conference language chips (bundled locally so
 // they render on every OS — Windows has no Unicode flag glyphs — and offline).
@@ -27,7 +27,9 @@ const SHELL = [
   '/js/common.js',
   '/js/push.js',
   '/js/app.js',
+  '/js/client-hub.js',
   '/js/admin.js',
+  '/js/admin-hub.js',
   '/js/keyboard-nav.js',
   '/js/sw-register.js',
   '/vendor/jsqr.js',
@@ -104,7 +106,11 @@ self.addEventListener('fetch', (event) => {
 
 /* ---- Web Push: News notifications ------------------------------------------
    Payload shape (set by src/push.js on the server):
-     { title, body, icon, badge, data: { article_id, category, deep_link_url } }
+     news     { title, body, icon, badge, data: { article_id, category, deep_link_url } }
+     shuttle  { title, body, icon, badge, data: { route_id, departure_id, status,
+                                                  deep_link_url } }
+   deep_link_url is what notificationclick navigates to -- '/#news?article=ID'
+   for a news push and '/#transport' for a shuttle alert.
    ========================================================================== */
 
 self.addEventListener('push', (event) => {
@@ -117,7 +123,10 @@ self.addEventListener('push', (event) => {
     icon: payload.icon || '/icons/notification-icon-256.png',
     badge: payload.badge || '/icons/notification-badge-96.png',
     data: payload.data || {},
-    tag: (payload.data && payload.data.article_id) || undefined,
+    // One notification per article, and one per tracked departure: a second
+    // push about the same thing replaces the first rather than stacking on a
+    // lock screen the journalist is trying to read.
+    tag: (payload.data && (payload.data.article_id || payload.data.departure_id)) || undefined,
   };
 
   event.waitUntil(self.registration.showNotification(title, options));

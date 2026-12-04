@@ -990,6 +990,197 @@ body.keyboard-open .bottomnav {
 @keyframes spin { to { transform: rotate(360deg); } }
 .empty svg { width: 40px; height: 40px; color: var(--line); margin-bottom: 10px; }
 
+/* =============================================================================
+   Departure board (Transport) — exact times with a per-departure reminder
+   ========================================================================== */
+
+.route-status {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  margin-bottom: 10px;
+}
+.route-status-note {
+  font-size: .82rem; font-weight: 600; color: var(--muted);
+  min-width: 0; overflow-wrap: anywhere;
+}
+
+.dep-board {
+  border: 1px solid var(--line-2); border-radius: var(--r-sm);
+  background: var(--surface-2); overflow: hidden; margin-bottom: 12px;
+}
+.dep-board-h {
+  display: flex; align-items: center; gap: 7px;
+  padding: 9px 12px; border-bottom: 1px solid var(--line-2);
+  font-size: .72rem; font-weight: 700; letter-spacing: .08em;
+  text-transform: uppercase; color: var(--muted);
+}
+.dep-board-h svg { width: 14px; height: 14px; flex: none; }
+/* Long timetables scroll inside the card instead of pushing the route's own
+   details off the screen. */
+.dep-list { max-height: 320px; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.dep-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 12px; border-bottom: 1px solid var(--line-2);
+  background: var(--surface);
+}
+.dep-row:last-child { border-bottom: 0; }
+.dep-row-on { background: var(--gold-soft); }
+.dep-time { font-weight: 700; font-size: .95rem; width: 52px; flex: none; color: var(--brand-2); }
+.dep-note {
+  flex: 1; min-width: 0; font-size: .8rem; color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dep-btn { flex: none; }
+.dep-btn svg { width: 15px; height: 15px; }
+.dep-hint {
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 12px; font-size: .78rem; color: var(--faint);
+  border-top: 1px solid var(--line-2);
+}
+.dep-hint svg { width: 14px; height: 14px; flex: none; }
+
+/* Document attachments on a news item carry their size, since a journalist on
+   mobile data decides by it. */
+.att-size { font-family: var(--mono); font-size: .76rem; color: var(--faint); flex: none; }
+
+/* =============================================================================
+   Training sessions (under the press-conference schedule)
+   ========================================================================== */
+
+.pc-until {
+  display: block; font-size: .78rem; font-weight: 500; color: var(--faint);
+}
+.pc-side {
+  display: flex; flex-direction: column; align-items: flex-end; gap: 5px; flex: none;
+}
+/* A training row carries a wordy access badge ("First 15 minutes" plus its
+   translation), which will not sit beside the content on a phone. The row is
+   allowed to wrap, and below the tablet breakpoint the badge takes a line of
+   its own, indented to the time column so the schedule still reads in rows. */
+.pc-train { flex-wrap: wrap; }
+.pc-train .pc-side { max-width: 46%; }
+@media (max-width: 560px) {
+  .pc-train .pc-side {
+    width: 100%; max-width: none; flex-direction: row; flex-wrap: wrap;
+    align-items: center; justify-content: flex-start;
+    margin-left: 68px; margin-top: 6px;
+  }
+}
+.pc-off { opacity: .6; }
+.pc-off .pc-team { text-decoration: line-through; }
+
+/* =============================================================================
+   My Hub (#me) — accreditation profile, corrections, match services
+   -----------------------------------------------------------------------------
+   The client app has had no forms beyond the meal-voucher gate, so the editor
+   surface and two-column field grid are defined here as well as in admin.css
+   rather than shared: the two files are loaded independently.
+   ========================================================================== */
+
+.editor {
+  background: var(--surface-2); border: 1px solid var(--line);
+  border-radius: var(--r); padding: 16px; margin-bottom: 16px;
+}
+.editor .field { margin-bottom: 12px; }
+.editor .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 560px) { .editor .row2 { grid-template-columns: 1fr; } }
+.editor-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 4px; }
+
+.si-who { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.si-acr { flex: none; font-size: .78rem; }
+
+.hub-seg { margin-bottom: 16px; }
+.hub-seg button { flex-direction: row; gap: 7px; padding: 11px 10px; }
+.hub-seg button svg { width: 16px; height: 16px; }
+
+.hub-profile { position: relative; }
+.hub-photo-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  margin-bottom: 12px; padding: 5px 11px; border-radius: 999px;
+  background: var(--gold-soft); color: var(--gold-ink);
+  border: 1px solid var(--gold-press);
+  font-size: .76rem; font-weight: 700;
+}
+.hub-photo-chip svg { width: 14px; height: 14px; }
+
+.kv { margin: 0; }
+.kv-row {
+  display: flex; align-items: baseline; gap: 12px;
+  padding: 9px 0; border-bottom: 1px solid var(--line-2);
+}
+.kv-row:last-child { border-bottom: 0; }
+.kv-row dt {
+  flex: none; width: 118px;
+  font-size: .74rem; font-weight: 700; letter-spacing: .04em;
+  text-transform: uppercase; color: var(--faint);
+}
+.kv-row dd {
+  margin: 0; flex: 1; min-width: 0;
+  font-weight: 600; color: var(--ink); overflow-wrap: anywhere;
+}
+@media (max-width: 420px) {
+  .kv-row { flex-direction: column; gap: 2px; }
+  .kv-row dt { width: auto; }
+}
+
+.hub-fix .note { margin-bottom: 14px; }
+.hub-fix-list { display: flex; flex-direction: column; gap: 2px; }
+.hub-fix-row {
+  display: flex; align-items: center; gap: 12px;
+  padding: 10px 0; border-bottom: 1px solid var(--line-2);
+}
+.hub-fix-row:last-child { border-bottom: 0; }
+.hub-fix-main { flex: 1; min-width: 0; }
+.hub-fix-label {
+  font-size: .74rem; font-weight: 700; letter-spacing: .04em;
+  text-transform: uppercase; color: var(--faint);
+}
+.hub-fix-value { font-weight: 600; overflow-wrap: anywhere; }
+.hub-fix-row .badge, .hub-fix-row .btn { flex: none; }
+.hub-fix-editor { margin-top: 14px; margin-bottom: 0; }
+.hub-fix-editor-h {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin-bottom: 14px; font-size: .9rem; color: var(--ink-2);
+}
+.hub-fix-editor-h svg { width: 16px; height: 16px; flex: none; color: var(--muted); }
+
+/* Flat lists: bookings, permits, past correction requests. */
+.hub-list { overflow: hidden; }
+.hub-row {
+  display: flex; align-items: center; gap: 12px;
+  padding: 13px 16px; border-bottom: 1px solid var(--line-2);
+}
+.hub-row:last-child { border-bottom: 0; }
+.hub-row-main { flex: 1; min-width: 0; }
+.hub-row-title { font-weight: 700; overflow-wrap: anywhere; }
+.hub-row-sub { font-size: .84rem; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
+.hub-row-meta { font-size: .76rem; color: var(--faint); margin-top: 3px; overflow-wrap: anywhere; }
+.hub-row-side {
+  flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 6px;
+}
+
+/* One match, with its positions and permit form folded inside. */
+.hub-match { padding: 14px 16px; border-bottom: 1px solid var(--line-2); }
+.hub-match:last-child { border-bottom: 0; }
+.hub-match-head { display: flex; align-items: flex-start; gap: 12px; }
+.hub-match-main { flex: 1; min-width: 0; }
+.hub-match-head .badge { flex: none; }
+.hub-match-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+
+.hub-inv {
+  margin-top: 12px; border: 1px solid var(--line-2); border-radius: var(--r-sm);
+  background: var(--surface-2); overflow: hidden;
+}
+.hub-inv-empty { padding: 20px 16px; }
+.hub-inv-empty svg { width: 26px; height: 26px; margin-bottom: 6px; }
+.hub-spot {
+  display: flex; align-items: center; gap: 12px;
+  padding: 11px 13px; border-bottom: 1px solid var(--line-2); background: var(--surface);
+}
+.hub-spot:last-child { border-bottom: 0; }
+.hub-spot-main { flex: 1; min-width: 0; }
+.hub-spot .badge, .hub-spot .btn { flex: none; }
+.hub-vapp-editor { margin-top: 12px; margin-bottom: 0; }
+
 /* ---- PWA shell polish -------------------------------------------------------
    iOS Safari's long-press callout ("Copy Link", "Open in New Tab", "Save Image")
    is separate from the `contextmenu` event and can only be turned off in CSS.
@@ -1008,4 +1199,13 @@ button,
 img {
   -webkit-user-drag: none;
   user-select: none;
+}
+
+/* Inline icons inside Hub list rows: the shared ICONS markup carries no
+   dimensions of its own, so an icon dropped into flowing text would paint at
+   the SVG's natural size. */
+.hub-row-sub svg,
+.hub-row-meta svg,
+.hub-row-title svg {
+  width: 14px; height: 14px; vertical-align: -2px; color: var(--faint);
 }

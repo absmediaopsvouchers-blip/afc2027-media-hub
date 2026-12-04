@@ -15,13 +15,17 @@ const TABS = [
   { id: 'press', label: 'Press', icon: 'mic' },
   { id: 'news', label: 'News', icon: 'news' },
   { id: 'transport', label: 'Transport', icon: 'bus' },
+  // My Hub is the Client Hub: accreditation profile, correction requests and
+  // match services. It renders a sign-in card of its own until the journalist
+  // signs in with the email + accreditation pair, so it is always visible.
+  { id: 'me', label: 'My Hub', icon: 'users' },
 ];
 
 // Admin-managed custom tabs (GET /api/tabs) are appended after the built-ins.
 const CUSTOM_TAB_ICON = { 'static': 'file', 'feed': 'news', 'external-link': 'arrow' };
 
 // Maps each built-in tab id to its i18n string key for bilingual nav labels.
-const TAB_I18N_KEY = { voucher: 'tab.voucher', press: 'tab.press', news: 'tab.news', transport: 'tab.transport' };
+const TAB_I18N_KEY = { voucher: 'tab.voucher', press: 'tab.press', news: 'tab.news', transport: 'tab.transport', me: 'tab.me' };
 
 function customTabId(t) { return 'ct-' + t.id; }
 
@@ -89,6 +93,10 @@ const state = {
   myVouchers: [], // this user's vouchers for today (server-backed + cached)
   myVouchersDate: null,
   news: [], // last-loaded news list (for attachment lookups)
+  transport: [], // last-loaded shuttle routes (with timetable + service status)
+  training: [], // last-loaded training-site sessions
+  pushEndpoint: '', // this browser's push endpoint, when it has one
+  trackedDepartures: new Map(), // "routeId|departureId" -> subscription row
   newsDeepLinkId: null, // article id to scroll to/highlight, set from a #news?article=ID hash
   auth: null, // signed-in identity for the Meals flow: { email, accreditationNumber, strict, name }
   // Persisted across tab switches so a half-filled form survives navigation.
@@ -176,6 +184,11 @@ function init() {
     }
     render();
   });
+
+  // A push notification tapped while the app is already open arrives as a
+  // hash change on the live document (the service worker calls
+  // client.navigate), and so does the Back button. Both land here.
+  window.addEventListener('hashchange', onHashNavigation);
 
   // Re-pull /api/theme when the tab comes back into the foreground — a
   // fresh admin edit made while the user was away lands without a manual
@@ -277,6 +290,33 @@ function updateNavScrollIndicator(nav) {
   nav.classList.toggle('has-more', overflowing && !atEnd);
 }
 
+/**
+ * Route to whatever the address bar now says. Called on hashchange only,
+ * so go() — which writes the hash itself — lands here a moment later and
+ * finds nothing left to do.
+ */
+function onHashNavigation() {
+  const { tabId, articleId } = parseHash();
+  if (!tabId || !allTabs().some((t) => t.id === tabId)) return;
+
+  if (articleId) {
+    state.newsDeepLinkId = articleId;
+    // Same reasoning as the cold-start read: the record id comes out of
+    // the address bar once it has been taken into state.
+    try {
+      history.replaceState({}, document.title, location.pathname + '#' + tabId);
+    } catch (e) { /* cosmetic — ignore */ }
+  } else if (tabId === state.tab) {
+    return; // go() wrote this hash itself, or nothing moved
+  }
+
+  state.tab = tabId;
+  stopTicketPoll();
+  updateNavActive();
+  render();
+  scrollViewTop();
+}
+
 function go(tab) {
   // External-link tabs open in a new browser tab instead of navigating away.
   const def = allTabs().find((t) => t.id === tab);
@@ -310,6 +350,7 @@ function render() {
   if (state.tab === 'press') return renderPress();
   if (state.tab === 'news') return renderNews();
   if (state.tab === 'transport') return renderTransport();
+  if (state.tab === 'me') return renderMe();
   const def = allTabs().find((t) => t.id === state.tab && t.custom);
   if (def) return renderCustomTab(def.custom);
   // Unknown tab (e.g. a custom tab that was deleted) — fall back home.
@@ -982,7 +1023,12 @@ async function renderPress() {
   catch (e) { view().innerHTML = pageHeadT('press.title', 'press.sub') + errorHtml(e.message); return; }
 
   let html = pageHeadT('press.title', 'press.sub');
-  if (!list.length) { view().innerHTML = html + emptyHtmlT('press.empty'); return; }
+  if (!list.length) {
+    // Still show the training schedule: the two belong together, and one being
+    // empty is no reason to hide the other.
+    view().innerHTML = html + emptyHtmlT('press.empty') + await trainingSectionHtml();
+    return;
+  }
 
   const byDate = {};
   for (const pc of list) (byDate[pc.date] = byDate[pc.date] || []).push(pc);
@@ -1006,7 +1052,61 @@ async function renderPress() {
     }
     html += `</div></div>`;
   }
-  view().innerHTML = html;
+  view().innerHTML = html + await trainingSectionHtml();
+}
+
+/* ---- training-site schedule (shown under the press conferences) ----------- */
+
+const TRAINING_ACCESS_BADGE = {
+  OPEN_MEDIA: 'badge-green',
+  FIRST_15_MIN: 'badge-blue',
+  MIXED_ZONE: 'badge-amber',
+  CLOSED: 'badge-gray',
+};
+
+/**
+ * The training timetable, grouped by day like the press conferences above it.
+ * Returns '' when nothing is published, so the press view can append it
+ * unconditionally. A fetch failure is silent for the same reason: the press
+ * schedule is the page, and this is a section of it.
+ */
+async function trainingSectionHtml() {
+  let list;
+  try { list = await API.get('/training-schedule'); }
+  catch (e) { return ''; }
+  state.training = list || [];
+  if (!state.training.length) return '';
+
+  const venueName = (id) => {
+    const v = (state.locations || []).find((x) => x.id === id);
+    return v ? v.name : '';
+  };
+
+  const byDate = {};
+  for (const s of state.training) (byDate[s.date] = byDate[s.date] || []).push(s);
+
+  let html = `<div class="section-label">${tHtml('training.title')}</div>`;
+  for (const date of Object.keys(byDate).sort()) {
+    html += `<div class="day-group">${dayHeading(date)}<div class="card card-gold">`;
+    for (const s of byDate[date]) {
+      const badge = TRAINING_ACCESS_BADGE[s.accessType] || 'badge-gray';
+      const cancelled = s.status === 'CANCELLED';
+      html += `<div class="pc pc-train${cancelled ? ' pc-off' : ''}">
+        <div class="pc-time">${esc(s.startTime || '—')}${s.endTime ? `<span class="pc-until">${esc(s.endTime)}</span>` : ''}</div>
+        <div class="pc-main">
+          <div class="pc-team">${bi(s, 'teamName')}</div>
+          <div class="pc-meta">${esc(venueName(s.locationId) || '—')}</div>
+          ${s.notes ? `<div class="pc-note">${bi(s, 'notes')}</div>` : ''}
+        </div>
+        <div class="pc-side">
+          <span class="badge ${badge}">${tHtml('training.access.' + s.accessType)}</span>
+          ${s.status && s.status !== 'SCHEDULED' ? `<span class="badge badge-red">${esc(s.status)}</span>` : ''}
+        </div>
+      </div>`;
+    }
+    html += `</div></div>`;
+  }
+  return html;
 }
 
 /* =============================================================================
@@ -1056,7 +1156,8 @@ async function renderNews(title, sub) {
     const [nid, idxStr] = b.dataset.att.split(':');
     const n = (state.news || []).find((x) => x.id === nid);
     const a = n && (n.attachments || [])[Number(idxStr)];
-    if (!a) return;
+    // Documents are links, not buttons, so anything reaching here has bytes.
+    if (!a || typeof a.dataUrl !== 'string') return;
     if (a.type && a.type.indexOf('image/') === 0) openLightbox(a.dataUrl, a.name);
     else openBlob(a.dataUrl);
   }));
@@ -1140,6 +1241,16 @@ function attachmentsHtml(n) {
   if (!atts.length) return '';
   let h = '<div class="news-attach">';
   atts.forEach((a, i) => {
+    // A document lives in the database and is fetched from its own URL, so it
+    // is a plain link — the browser's own viewer or download handles it, and
+    // nothing has to be held in memory. Legacy entries carry a data URL
+    // instead and still go through the blob/lightbox path below.
+    if (a && a.kind === 'document' && typeof a.url === 'string' && a.url) {
+      h += `<a class="att-file" href="${esc(a.url)}" target="_blank" rel="noopener" title="${esc(a.name)}">
+        ${ICONS.file}<span>${esc(a.name)}</span>${a.size ? `<span class="att-size">${esc(fmtBytes(a.size))}</span>` : ''}</a>`;
+      return;
+    }
+    if (!a || typeof a.dataUrl !== 'string') return;
     const isImg = a.type && a.type.indexOf('image/') === 0;
     if (isImg) {
       h += `<button type="button" class="att-thumb" data-att="${esc(n.id)}:${i}" title="${esc(a.name)}"><img src="${a.dataUrl}" alt="${esc(a.name)}" loading="lazy"></button>`;
@@ -1187,6 +1298,13 @@ function openLightbox(dataUrl, name) {
    TAB 4 — Transport & Shuttle Info
    ========================================================================== */
 
+const TRANSPORT_STATUS_BADGE = {
+  ON_TIME: 'badge-green',
+  DELAYED: 'badge-amber',
+  CANCELLED: 'badge-red',
+  SUSPENDED: 'badge-red',
+};
+
 async function renderTransport() {
   const head = pageHeadT('transport.title', 'transport.sub');
   view().innerHTML = head + loadingHtml();
@@ -1195,6 +1313,10 @@ async function renderTransport() {
   catch (e) { view().innerHTML = head + errorHtml(e.message); return; }
 
   if (!list.length) { view().innerHTML = head + emptyHtmlT('transport.empty'); return; }
+  state.transport = list;
+  // Read the reminders this browser already holds BEFORE painting, so a
+  // tracked departure never renders as untracked and then flips.
+  await loadTrackedDepartures();
 
   const sections = [
     { type: 'Stadium', key: 'transport.stadium' },
@@ -1205,23 +1327,150 @@ async function renderTransport() {
     const routes = list.filter((r) => r.type === s.type);
     if (!routes.length) continue;
     html += `<div class="section-label">${tHtml(s.key)}</div><div class="grid grid-auto">`;
-    for (const r of routes) {
-      const badge = r.type === 'Stadium' ? 'badge-blue' : 'badge-green';
-      html += `<div class="card card-gold route-card">
-        <div class="route-head"><span class="route-name">${bi(r, 'route')}</span><span class="badge ${badge}">${esc(r.type)}</span></div>
-        <div class="route-path"><span class="stop">${bi(r, 'from')}</span><span class="arrow">${ICONS.arrow}</span><span class="stop">${bi(r, 'to')}</span></div>
-        <div class="route-freq">${ICONS.refresh}${bi(r, 'frequency')}</div>
-        <div class="route-stats">
-          <div class="route-stat"><div class="k">First</div><div class="v">${esc(r.firstDeparture)}</div></div>
-          <div class="route-stat"><div class="k">Last</div><div class="v">${esc(r.lastDeparture)}</div></div>
-          <div class="route-stat"><div class="k">Duration</div><div class="v">${esc(r.duration || '—')}</div></div>
-        </div>
-        ${r.notes ? `<div class="route-notes">${bi(r, 'notes')}</div>` : ''}
-      </div>`;
-    }
+    for (const r of routes) html += routeCardHtml(r);
     html += '</div>';
   }
   view().innerHTML = html;
+  wireDepartureButtons();
+}
+
+function routeCardHtml(r) {
+  const badge = r.type === 'Stadium' ? 'badge-blue' : 'badge-green';
+  const status = r.status || 'ON_TIME';
+  const statusBadge = TRANSPORT_STATUS_BADGE[status] || 'badge-gray';
+  // A disrupted route says so at the top of its card, where someone deciding
+  // whether to leave now will actually see it.
+  const disrupted = status !== 'ON_TIME';
+  return `<div class="card card-gold route-card">
+    <div class="route-head"><span class="route-name">${bi(r, 'route')}</span><span class="badge ${badge}">${esc(r.type)}</span></div>
+    <div class="route-status">
+      <span class="badge ${statusBadge}"><span class="dot"></span>${tHtml('transport.status.' + status)}</span>
+      ${disrupted && r.statusNote ? `<span class="route-status-note">${esc(r.statusNote)}</span>` : ''}
+    </div>
+    <div class="route-path"><span class="stop">${bi(r, 'from')}</span><span class="arrow">${ICONS.arrow}</span><span class="stop">${bi(r, 'to')}</span></div>
+    <div class="route-freq">${ICONS.refresh}${bi(r, 'frequency')}</div>
+    <div class="route-stats">
+      <div class="route-stat"><div class="k">First</div><div class="v">${esc(r.firstDeparture)}</div></div>
+      <div class="route-stat"><div class="k">Last</div><div class="v">${esc(r.lastDeparture)}</div></div>
+      <div class="route-stat"><div class="k">Duration</div><div class="v">${esc(r.duration || '—')}</div></div>
+    </div>
+    ${r.notes ? `<div class="route-notes">${bi(r, 'notes')}</div>` : ''}
+    ${departureBoardHtml(r)}
+  </div>`;
+}
+
+/* ---- departure board + pre-departure reminders ---------------------------- */
+
+/** True when this browser can hold a reminder at all. */
+function remindersPossible() {
+  return typeof PushMgr !== 'undefined' && PushMgr.supported();
+}
+
+function trackKey(routeId, departureId) { return routeId + '|' + departureId; }
+
+/**
+ * Load the departure reminders this browser holds for today. Tracking is
+ * scoped by push endpoint, not by the signed-in client, so a journalist who
+ * never signs in still gets their bus alert.
+ *
+ * Failures are swallowed: the timetable is the point of the page, and a
+ * reminder is an extra on top of it.
+ */
+async function loadTrackedDepartures() {
+  state.trackedDepartures = new Map();
+  state.pushEndpoint = '';
+  if (!remindersPossible()) return;
+  let sub = null;
+  try { sub = await PushMgr.current(); } catch (e) { sub = null; }
+  if (!sub || !sub.endpoint) return;
+  state.pushEndpoint = sub.endpoint;
+  try {
+    const rows = await API.get('/transport/subscriptions?endpoint='
+      + encodeURIComponent(state.pushEndpoint) + '&date=' + encodeURIComponent(todayRef()));
+    for (const row of rows || []) state.trackedDepartures.set(trackKey(row.routeId, row.departureId), row);
+  } catch (e) { /* reminders are an enhancement — never block the timetable */ }
+}
+
+function departureBoardHtml(r) {
+  const deps = Array.isArray(r.departures) ? r.departures : [];
+  if (!deps.length) return '';
+  const cancelled = r.status === 'CANCELLED' || r.status === 'SUSPENDED';
+  return `<div class="dep-board" data-dep-route="${esc(r.id)}">
+    <div class="dep-board-h">${ICONS.clock}<span>${tHtml('transport.departures')}</span></div>
+    <div class="dep-list">${deps.map((d) => departureRowHtml(r, d, cancelled)).join('')}</div>
+    ${remindersPossible() ? '' : `<div class="dep-hint">${ICONS.info}<span>Reminders need notification support — open the app in your browser to enable them.</span></div>`}
+  </div>`;
+}
+
+function departureRowHtml(r, d, cancelled) {
+  const tracked = state.trackedDepartures.has(trackKey(r.id, d.id));
+  const btn = cancelled
+    ? `<span class="badge badge-red">${tHtml('transport.status.' + (r.status || 'CANCELLED'))}</span>`
+    : remindersPossible()
+      ? `<button type="button" class="btn btn-sm ${tracked ? 'btn-primary' : 'btn-ghost'} dep-btn"
+            data-dep="${esc(r.id)}:${esc(d.id)}"
+            aria-pressed="${tracked ? 'true' : 'false'}">
+          ${tracked ? ICONS.bell : ICONS.bellOff}<span>${tracked ? tHtml('transport.reminding') : tHtml('transport.remind')}</span>
+        </button>`
+      : '';
+  return `<div class="dep-row${tracked ? ' dep-row-on' : ''}">
+    <span class="dep-time mono">${esc(d.time)}</span>
+    <span class="dep-note">${esc(d.note || '')}</span>
+    ${btn}
+  </div>`;
+}
+
+function wireDepartureButtons() {
+  view().querySelectorAll('[data-dep]').forEach((b) => b.addEventListener('click', () => {
+    const [routeId, departureId] = b.dataset.dep.split(':');
+    toggleDepartureReminder(routeId, departureId, b);
+  }));
+}
+
+async function toggleDepartureReminder(routeId, departureId, btn) {
+  const route = (state.transport || []).find((r) => r.id === routeId);
+  const dep = route && (route.departures || []).find((d) => d.id === departureId);
+  if (!dep) { toast('That departure is no longer on the timetable.', 'error'); return; }
+
+  btn.disabled = true;
+  const key = trackKey(routeId, departureId);
+  const existing = state.trackedDepartures.get(key);
+  try {
+    if (existing) {
+      await API.del('/transport/subscriptions/' + encodeURIComponent(existing.id)
+        + '?endpoint=' + encodeURIComponent(state.pushEndpoint));
+      state.trackedDepartures.delete(key);
+      toast(`Reminder off for ${dep.time}.`, 'success');
+    } else {
+      // The endpoint has to be registered before it can hold a reminder, so
+      // subscribe here rather than sending the user to the News tab for it.
+      if (!state.pushEndpoint) {
+        const sub = await PushMgr.subscribe();
+        state.pushEndpoint = sub.endpoint;
+      }
+      const row = await API.post('/transport/subscriptions', {
+        endpoint: state.pushEndpoint,
+        routeId,
+        departureId,
+        date: todayRef(),
+        leadMinutes: 15,
+      });
+      state.trackedDepartures.set(key, row);
+      toast(`We'll remind you 15 minutes before ${dep.time}.`, 'success');
+    }
+  } catch (e) {
+    toast((e && e.message) || 'Could not change that reminder.', 'error');
+  }
+  // Repaint just this route's board, so the rest of the page (and the scroll
+  // position) stays exactly where it was.
+  const board = view().querySelector('[data-dep-route="' + routeId + '"] .dep-list');
+  if (board) {
+    const cancelled = route.status === 'CANCELLED' || route.status === 'SUSPENDED';
+    board.innerHTML = (route.departures || []).map((d) => departureRowHtml(route, d, cancelled)).join('');
+    wireDepartureButtons();
+  } else {
+    btn.disabled = false;
+  }
 }
 
 window.addEventListener('DOMContentLoaded', init);

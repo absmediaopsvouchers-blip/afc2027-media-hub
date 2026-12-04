@@ -17,6 +17,7 @@ const ADMIN_GROUPS = [
   { id: 'master',  label: 'Master Data & Venues' },
   { id: 'catering', label: 'Catering & Vouchers' },
   { id: 'content', label: 'Content & Schedule' },
+  { id: 'hub',     label: 'Client Hub' },
   { id: 'access',  label: 'User Access & Roles' },
   { id: 'system',  label: 'System' },
 ];
@@ -32,6 +33,12 @@ const ADMIN_TABS = [
   { id: 'news',      label: 'News',        group: 'content' },
   { id: 'press',     label: 'Press',       group: 'content' },
   { id: 'transport', label: 'Transport',   group: 'content' },
+  { id: 'training',  label: 'Training Schedule', group: 'content' },
+  // Client Hub — rendered by public/js/admin-hub.js.
+  { id: 'corrections', label: 'Profile Corrections', group: 'hub' },
+  { id: 'clients',   label: 'Client Profiles', group: 'hub' },
+  { id: 'matches',   label: 'Matches & Seating', group: 'hub' },
+  { id: 'permits',   label: 'Parking Permits', group: 'hub' },
   { id: 'staff',     label: 'Staff Accounts', group: 'access' },
   { id: 'apptabs',   label: 'App Tabs',    group: 'system' },
   { id: 'design',    label: 'Design',      group: 'system' },
@@ -365,7 +372,7 @@ function keyLoginFieldsHtml() {
 // Content-editor role: News, Press Conferences and Transport CRUD only. No
 // analytics, exports, branding, tabs, categories, venues, master lists, or the
 // danger-zone reset.
-const EDITOR_TAB_IDS = ['news', 'press', 'transport'];
+const EDITOR_TAB_IDS = ['news', 'press', 'transport', 'training'];
 
 function visibleTabs() {
   if (Admin.isStaff()) {
@@ -448,6 +455,12 @@ function renderPanel() {
   if (adminState.tab === 'rooms') return renderNameMasterMgr('rooms');
   if (adminState.tab === 'press') return renderPressMgr();
   if (adminState.tab === 'transport') return renderTransportMgr();
+  // Client Hub sections (public/js/admin-hub.js).
+  if (adminState.tab === 'training') return renderTrainingMgr();
+  if (adminState.tab === 'corrections') return renderCorrectionsMgr();
+  if (adminState.tab === 'clients') return renderClientsMgr();
+  if (adminState.tab === 'matches') return renderMatchesMgr();
+  if (adminState.tab === 'permits') return renderPermitsMgr();
   if (adminState.tab === 'apptabs') return renderAppTabsMgr();
   if (adminState.tab === 'design') return renderDesignMgr();
   if (adminState.tab === 'reset') return renderResetMgr();
@@ -1648,7 +1661,7 @@ function openNewsEditor(item) {
       </div>
       <div class="field"><label>Body</label>
         <textarea class="textarea" id="ne-body" placeholder="Update details…">${esc(it.body)}</textarea></div>
-      <div class="field"><label>Attachments <span class="hint">— images or PDF · up to 4 · max 3 MB each</span></label>
+      <div class="field"><label>Images <span class="hint">— PNG/JPG/GIF/WebP · up to 4 · max 3 MB each</span></label>
         <div class="att-editor">
           <div class="att-list" id="ne-att-list"></div>
           <label class="btn btn-ghost btn-sm att-add">${ICONS.paperclip}<span>Add files</span>
@@ -1656,6 +1669,7 @@ function openNewsEditor(item) {
           </label>
         </div>
       </div>
+      ${newsDocsSectionHtml(item ? item.id : '')}
       ${translationsBlock('ne-tr', [
         { key: 'title', label: 'Title', multiline: false },
         { key: 'body',  label: 'Body',  multiline: true },
@@ -1667,6 +1681,7 @@ function openNewsEditor(item) {
     </div>`;
   ed.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   renderNeAttachments();
+  wireNewsDocs(item ? item.id : '');
   document.getElementById('ne-att-input').addEventListener('change', onNeFiles);
   document.getElementById('ne-cancel').addEventListener('click', () => { ed.innerHTML = ''; });
   document.getElementById('ne-save').addEventListener('click', () => saveNews(item ? item.id : null));
@@ -1876,9 +1891,11 @@ function renderTransportList() {
       <div class="mgr-main">
         <div class="mgr-title"><span class="badge ${cls}">${esc(t.type)}</span><span>${esc(t.route)}</span></div>
         <div class="mgr-sub">${esc(t.frequency || '—')} · first ${esc(t.firstDeparture || '—')} · last ${esc(t.lastDeparture || '—')} · ${esc(t.duration || '—')}</div>
+        <div class="mgr-sub route-status">${routeStatusLineHtml(t)}</div>
         ${t.notes ? `<div class="mgr-body">${esc(t.notes)}</div>` : ''}
       </div>
       <div class="mgr-actions">
+        <button class="btn btn-ghost btn-sm" data-status="${esc(t.id)}">${ICONS.bell}<span>Status</span></button>
         <button class="btn btn-ghost btn-icon" title="Edit" data-edit="${esc(t.id)}">${ICONS.edit}</button>
         <button class="btn btn-danger btn-icon" title="Delete" data-del="${esc(t.id)}">${ICONS.trash}</button>
       </div>
@@ -1888,6 +1905,9 @@ function renderTransportList() {
     b.addEventListener('click', () => openTransportEditor(adminState.transport.find((t) => t.id === b.dataset.edit))));
   el.querySelectorAll('[data-del]').forEach((b) =>
     b.addEventListener('click', () => deleteTransport(b.dataset.del)));
+  el.querySelectorAll('[data-status]').forEach((b) =>
+    b.addEventListener('click', () => openRouteStatusEditor(
+      adminState.transport.find((t) => t.id === b.dataset.status))));
 }
 
 function openTransportEditor(item) {
@@ -1913,6 +1933,7 @@ function openTransportEditor(item) {
       </div>
       <div class="field"><label>Duration</label><input class="input" id="tr-duration" value="${esc(it.duration)}" placeholder="~25 min"></div>
       <div class="field"><label>Notes</label><textarea class="textarea" id="tr-notes" placeholder="Boarding bay, advisories…">${esc(it.notes)}</textarea></div>
+      ${departuresEditorHtml(it.departures)}
       ${translationsBlock('te-tr', [
         { key: 'route',     label: 'Route name',   multiline: false },
         { key: 'from',      label: 'From',         multiline: false },
@@ -1928,6 +1949,7 @@ function openTransportEditor(item) {
   ed.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   document.getElementById('tr-cancel').addEventListener('click', () => { ed.innerHTML = ''; });
   document.getElementById('tr-save').addEventListener('click', () => saveTransport(item ? item.id : null));
+  wireDeparturesEditor();
   bindVenuePicker('tr-from');
   bindVenuePicker('tr-to');
   const toSel = document.getElementById('tr-to');
@@ -1987,6 +2009,7 @@ async function saveTransport(id) {
     lastDeparture: val('tr-last').trim(),
     duration: val('tr-duration').trim(),
     notes: val('tr-notes').trim(),
+    departures: readDeparturesEditor(),
     translations: readTranslationsBlock('te-tr'),
   };
   if (!payload.route && !payload.to) { toast('Enter a destination or a route name.', 'error'); return; }

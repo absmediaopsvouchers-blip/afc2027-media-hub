@@ -48,6 +48,54 @@ const Admin = {
   },
 };
 
+/**
+ * The signed-in Client Hub identity: an opaque 'cl_' bearer token from
+ * POST /api/auth/login, with the last-seen profile cached beside it.
+ *
+ * In localStorage, not sessionStorage: a journalist signs in once and stays
+ * signed in across app launches for the week the token lives. That is the
+ * opposite trade-off from Admin above, where a shared operator key must die
+ * with the tab.
+ */
+const ClientAuth = {
+  KEY: 'mh.client',
+
+  _read() {
+    try { return JSON.parse(localStorage.getItem(this.KEY) || 'null') || null; }
+    catch (e) { return null; }
+  },
+
+  /** The live session, or null. An expired token is dropped on the way out. */
+  session() {
+    const s = this._read();
+    if (!s || !s.token) return null;
+    // The server would reject it anyway; clearing it here means the UI shows a
+    // sign-in card instead of a failed request.
+    if (s.expiresAt && new Date(s.expiresAt).getTime() <= Date.now()) { this.clear(); return null; }
+    return s;
+  },
+
+  token() { const s = this.session(); return s ? s.token : ''; },
+  profile() { const s = this.session(); return s ? (s.profile || null) : null; },
+  acr() { const s = this.session(); return s ? (s.accreditationNumber || '') : ''; },
+  signedIn() { return !!this.token(); },
+
+  set(session) {
+    if (session) localStorage.setItem(this.KEY, JSON.stringify(session));
+    else localStorage.removeItem(this.KEY);
+  },
+
+  /** Refresh the cached profile without disturbing the token. */
+  setProfile(profile) {
+    const s = this._read();
+    if (!s) return;
+    s.profile = profile;
+    this.set(s);
+  },
+
+  clear() { localStorage.removeItem(this.KEY); },
+};
+
 const API = {
   async _req(method, path, body, admin) {
     const headers = {};
@@ -56,7 +104,11 @@ const API = {
       headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(body);
     }
-    if (admin) {
+    if (admin === 'client') {
+      // Client Hub calls carry the journalist's own bearer token and never a
+      // staff key, so the two credentials cannot be crossed by accident.
+      headers['x-client-token'] = ClientAuth.token();
+    } else if (admin) {
       if (Admin.isStaff()) {
         headers['x-staff-token'] = Admin.staffToken();
       } else {
@@ -92,6 +144,12 @@ const API = {
   post(p, b, admin) { return this._req('POST', p, b, admin); },
   put(p, b, admin) { return this._req('PUT', p, b, admin); },
   del(p, admin) { return this._req('DELETE', p, undefined, admin); },
+
+  // Client Hub variants — spelled out rather than a boolean flag, so a call
+  // site reads as either staff or client and never as "authenticated".
+  cget(p) { return this._req('GET', p, undefined, 'client'); },
+  cpost(p, b) { return this._req('POST', p, b, 'client'); },
+  cdel(p) { return this._req('DELETE', p, undefined, 'client'); },
 };
 
 /* ---- address-bar guard ----------------------------------------------------
@@ -200,6 +258,15 @@ function $all(sel, root) { return Array.from((root || document).querySelectorAll
 /* ---- date / time formatting (local) --------------------------------------- */
 
 function pad(n) { return String(n).padStart(2, '0'); }
+
+/** A byte count as a short human string, for an attachment chip. */
+function fmtBytes(n) {
+  const b = Number(n || 0);
+  if (!b) return '';
+  if (b < 1024) return b + ' B';
+  if (b < 1024 * 1024) return Math.round(b / 1024) + ' KB';
+  return (b / (1024 * 1024)).toFixed(b < 10 * 1024 * 1024 ? 1 : 0) + ' MB';
+}
 
 function fmtTime(iso) {
   if (!iso) return '—';
@@ -416,6 +483,7 @@ const UI_STRINGS = {
   'tab.press':        { en: 'Press',            ar: 'الصحافة' },
   'tab.news':         { en: 'News',             ar: 'الأخبار' },
   'tab.transport':    { en: 'Transport',        ar: 'النقل' },
+  'tab.me':           { en: 'My Hub',           ar: 'حسابي' },
 
   'meals.title':      { en: 'Meal Voucher',     ar: 'قسيمة الوجبة' },
   'meals.login.sub':  { en: 'Sign in with your accredited email to access your meal vouchers.', ar: 'سجّل الدخول ببريدك الإلكتروني المعتمد للوصول إلى قسائم وجباتك.' },
@@ -440,6 +508,33 @@ const UI_STRINGS = {
   'transport.stadium':{ en: 'Stadium shuttles', ar: 'حافلات الملاعب' },
   'transport.training':{ en: 'Training-site shuttles', ar: 'حافلات مواقع التدريب' },
   'transport.empty':  { en: 'No shuttle information available.', ar: 'لا تتوفر معلومات عن الحافلات.' },
+  'transport.departures': { en: 'Departure board', ar: 'لوحة المغادرة' },
+  'transport.remind':  { en: 'Remind me',        ar: 'نبّهني' },
+  'transport.reminding': { en: 'Reminder on',    ar: 'التنبيه مفعل' },
+  'transport.status.ON_TIME':   { en: 'On time',   ar: 'في الوقت المحدد' },
+  'transport.status.DELAYED':   { en: 'Delayed',   ar: 'متأخرة' },
+  'transport.status.CANCELLED': { en: 'Cancelled', ar: 'ملغاة' },
+  'transport.status.SUSPENDED': { en: 'Suspended', ar: 'موقوفة' },
+
+  'training.title':   { en: 'Training sessions', ar: 'حصص التدريب' },
+  'training.empty':   { en: 'No training sessions published yet.', ar: 'لم يتم نشر حصص تدريب بعد.' },
+  'training.access.OPEN_MEDIA':   { en: 'Open to media',       ar: 'مفتوحة للإعلام' },
+  'training.access.FIRST_15_MIN': { en: 'First 15 minutes',    ar: 'أول 15 دقيقة' },
+  'training.access.MIXED_ZONE':   { en: 'Mixed zone only',     ar: 'المنطقة المختلطة فقط' },
+  'training.access.CLOSED':       { en: 'Closed session',      ar: 'حصة مغلقة' },
+
+  'me.title':         { en: 'My Accreditation', ar: 'اعتمادي' },
+  'me.sub':           { en: 'Your accreditation details, match services and correction requests.', ar: 'بيانات اعتمادك، وخدمات المباريات، وطلبات التصحيح.' },
+  'me.login.sub':     { en: 'Sign in with your accredited email and accreditation number.', ar: 'سجّل الدخول ببريدك الإلكتروني المعتمد ورقم اعتمادك.' },
+  'me.acr.label':     { en: 'Accreditation number', ar: 'رقم الاعتماد' },
+  'me.signin':        { en: 'Sign in',           ar: 'تسجيل الدخول' },
+  'me.signout':       { en: 'Sign out',          ar: 'تسجيل الخروج' },
+  'me.tab.profile':   { en: 'Profile',           ar: 'الملف' },
+  'me.tab.services':  { en: 'Match services',    ar: 'خدمات المباريات' },
+  'me.corrections':   { en: 'Correction requests', ar: 'طلبات التصحيح' },
+  'me.requestFix':    { en: 'Request a correction', ar: 'طلب تصحيح' },
+  'me.bookings':      { en: 'My seats & positions', ar: 'مقاعدي ومواقعي' },
+  'me.vapps':         { en: 'My parking permits', ar: 'تصاريح الركن' },
 };
 
 // Ordered groups purely for the admin translation editor's layout.
@@ -448,7 +543,9 @@ const UI_STRING_GROUPS = [
   { label: 'Meal voucher', keys: ['meals.title', 'meals.login.sub', 'meals.form.sub', 'meals.email.label', 'meals.continue', 'meals.signedInAs', 'meals.signout', 'meals.generate', 'meals.backToVouchers'] },
   { label: 'Press conferences', keys: ['press.title', 'press.sub', 'press.empty'] },
   { label: 'News & media', keys: ['news.title', 'news.sub', 'news.empty'] },
-  { label: 'Transport', keys: ['transport.title', 'transport.sub', 'transport.stadium', 'transport.training', 'transport.empty'] },
+  { label: 'Transport', keys: ['transport.title', 'transport.sub', 'transport.stadium', 'transport.training', 'transport.empty', 'transport.departures', 'transport.remind', 'transport.reminding', 'transport.status.ON_TIME', 'transport.status.DELAYED', 'transport.status.CANCELLED', 'transport.status.SUSPENDED'] },
+  { label: 'Training sessions', keys: ['training.title', 'training.empty', 'training.access.OPEN_MEDIA', 'training.access.FIRST_15_MIN', 'training.access.MIXED_ZONE', 'training.access.CLOSED'] },
+  { label: 'My Accreditation', keys: ['tab.me', 'me.title', 'me.sub', 'me.login.sub', 'me.acr.label', 'me.signin', 'me.signout', 'me.tab.profile', 'me.tab.services', 'me.corrections', 'me.requestFix', 'me.bookings', 'me.vapps'] },
 ];
 
 /** The admin-chosen second language code ('' = bilingual display off). */

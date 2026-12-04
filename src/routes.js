@@ -413,7 +413,7 @@ const IMG_DATA_RE = /^data:image\/(png|jpe?g|gif|webp|svg\+xml);base64,([A-Za-z0
 // Client-app built-in tab ids (the four hardcoded tabs). Kept in sync with the
 // TABS list in public/js/app.js — admins can rename / reorder / hide these but
 // not add new ones here (custom tabs go through /api/admin/tabs).
-const BUILT_IN_TAB_IDS = ['voucher', 'press', 'news', 'transport'];
+const BUILT_IN_TAB_IDS = ['voucher', 'press', 'news', 'transport', 'me'];
 
 /** Validate/normalise submitted theme fields (only those present are touched). */
 function sanitizeTheme(body) {
