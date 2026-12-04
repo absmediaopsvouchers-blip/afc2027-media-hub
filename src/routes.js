@@ -2058,6 +2058,33 @@ router.post('/admin/vapps/:id/decision', requireAdmin, wrap(async (req, res) => 
   const id = String(req.params.id || '').trim();
   const status = String(req.body.status || '').trim().toUpperCase();
   const decisionNote = String(req.body.decisionNote || '').trim().slice(0, 500);
+
+  // The quota is checked when the client asks, but an admin can lower it (or
+  // set it to 0 to close the zone) while requests are still waiting. Approving
+  // is checked again against what has actually been granted: approved permits
+  // in the same quota scope, plus this one.
+  if (status === 'APPROVED') {
+    const pending = (await store.listAllVapps({ status: 'PENDING' })).find((v) => v.id === id);
+    if (pending) {
+      const quota = await store.getVappQuotaAndUsage(
+        pending.matchId, pending.venueId, pending.parkingZoneCode, pending.categorySnapshot || '');
+      if (quota.limit != null) {
+        const granted = (await store.listAllVapps({ matchId: pending.matchId, status: 'APPROVED' })).filter(
+          (v) => v.venueId === pending.venueId &&
+            v.parkingZoneCode === pending.parkingZoneCode &&
+            (quota.scope === 'CATEGORY' ? v.categorySnapshot === pending.categorySnapshot : true)
+        ).length;
+        if (granted + 1 > quota.limit) {
+          return res.status(409).json({
+            code: 'VAPP_QUOTA_EXHAUSTED',
+            error: `Zone ${pending.parkingZoneCode} is at its quota (${granted} of ${quota.limit} approved). ` +
+              'Raise the quota or reject the request.',
+          });
+        }
+      }
+    }
+  }
+
   let decided;
   try {
     decided = await store.decideVappRequest(id, { status, reviewedBy: 'admin', decisionNote });

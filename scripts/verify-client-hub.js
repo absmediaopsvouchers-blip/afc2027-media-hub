@@ -562,8 +562,22 @@ async function waitForServer() {
     sig(await DEL(`/api/vapps/${v2.body.vapp.id}`, { client: T1 })), [404, 'VAPP_NOT_FOUND']);
   eq('cancelling a pending permit of your own works',
     (await DEL(`/api/vapps/${v2.body.vapp.id}`, { client: T2 })).status, 200);
-  eq('...and frees the slot for a fresh request',
-    (await POST('/api/vapps', { matchId: MATCH, parkingZoneCode: 'P1' }, { client: T2 })).status, 201);
+  const v3 = await POST('/api/vapps', { matchId: MATCH, parkingZoneCode: 'P1' }, { client: T2 });
+  eq('...and frees the slot for a fresh request', v3.status, 201);
+
+  // Lowering the quota under a waiting request: approval is checked again.
+  await PUT('/api/admin/vapps/quotas',
+    { matchId: MATCH, parkingZoneCode: 'P1', category: '', allocatedLimit: 1 }, { admin: true });
+  eq('approving past a quota lowered after the request is refused',
+    sig(await POST(`/api/admin/vapps/${v3.body.vapp.id}/decision`, { status: 'APPROVED' }, { admin: true })),
+    [409, 'VAPP_QUOTA_EXHAUSTED']);
+  eq('...and the request stays pending',
+    (await GET(`/api/admin/vapps?status=PENDING&matchId=${MATCH}`, { admin: true })).body.vapps
+      .some((v) => v.id === v3.body.vapp.id), true);
+  await PUT('/api/admin/vapps/quotas',
+    { matchId: MATCH, parkingZoneCode: 'P1', category: '', allocatedLimit: 2 }, { admin: true });
+  eq('...until the quota has room for it',
+    (await POST(`/api/admin/vapps/${v3.body.vapp.id}/decision`, { status: 'APPROVED' }, { admin: true })).status, 200);
   eq('a client sees only their own permits',
     (await GET('/api/vapps', { client: T1 })).body.vapps.every((v) => v.accreditationNumber === ACR_1), true);
 

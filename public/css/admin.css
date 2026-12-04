@@ -793,5 +793,8 @@ body.login-mode .view { max-width: none; margin: 0; padding: 0; }
 /* A decision panel unfolds inside the queue row it belongs to, so the reviewer
    never loses sight of what they are deciding. */
 .decision-slot:empty { display: none; }
-.decision-slot { width: 100%; }
+/* The review panel opens on a line of its own under the request, not as a
+   third column squeezing the request text beside it. */
+.mgr-item-decide { flex-wrap: wrap; }
+.decision-slot { flex: 0 0 100%; min-width: 0; }
 .decision-editor { margin: 12px 0 2px; }

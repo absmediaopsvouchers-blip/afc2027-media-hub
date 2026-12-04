@@ -135,7 +135,7 @@ function renderCorrectionsList() {
     el.innerHTML = `<div class="empty" style="padding:28px">Nothing ${hubAdmin.correctionStatus ? hubAdmin.correctionStatus.toLowerCase() : 'to show'}.</div>`;
     return;
   }
-  el.innerHTML = list.map((c) => `<div class="mgr-item">
+  el.innerHTML = list.map((c) => `<div class="mgr-item mgr-item-decide">
     <div class="mgr-main">
       <div class="mgr-title">
         ${hubBadge(c.status)}
@@ -243,6 +243,11 @@ async function openClientProfile() {
   if (!acr) { toast('Enter an accreditation number.', 'error'); return; }
   hubAdmin.profileAcr = acr;
   body.innerHTML = loadingHtml();
+  // The locker-venue picker needs the venue list, which is otherwise only
+  // loaded by tabs the operator may not have opened this session.
+  if (!adminState.venues || !adminState.venues.length) {
+    try { adminState.venues = await API.get('/locations'); } catch (e) { /* picker falls back to — none — */ }
+  }
   try {
     const r = await API.get('/admin/client-profiles/' + encodeURIComponent(acr), true);
     hubAdmin.profile = r.profile;
@@ -428,13 +433,25 @@ function renderHubMatchList() {
   if (hubAdmin.openMatchId) renderAdminInventory(hubAdmin.openMatchId);
 }
 
+/**
+ * An ISO instant as the "YYYY-MM-DDTHH:mm" a datetime-local input expects, in
+ * the browser's own zone. Slicing the ISO string instead hands the field UTC
+ * wall-clock time, which saveMatch() then reads back as local — so every save
+ * of an unchanged match moved its kick-off by the UTC offset.
+ */
+function isoToLocalInput(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 function openMatchEditor(item) {
   const ed = document.getElementById('mh-editor');
   const it = item || { matchCode: '', homeTeam: '', awayTeam: '', venueId: '', matchDate: '', kickoffAt: '', bookingStatus: 'OPEN' };
   const stadiums = (adminState.venues || []).filter((v) => v.type === 'Stadium');
   const venues = stadiums.length ? stadiums : (adminState.venues || []);
-  // datetime-local wants "YYYY-MM-DDTHH:mm" with no zone, so trim the ISO value.
-  const ko = it.kickoffAt ? String(it.kickoffAt).slice(0, 16) : '';
+  const ko = isoToLocalInput(it.kickoffAt);
   ed.innerHTML = `<div class="editor">
     <div class="row2">
       <div class="field"><label for="mh-code">Match code</label>
@@ -480,8 +497,8 @@ async function saveMatch(id) {
     awayTeam: val('mh-away').trim(),
     venueId: val('mh-venue'),
     matchDate: val('mh-date').trim(),
-    // A datetime-local value has no zone; sending it as-is lets the server
-    // parse it in its own, which is the event timezone in practice.
+    // A datetime-local value has no zone, so the browser reads it as local
+    // time — the same zone fmtTime() shows it back in.
     kickoffAt: ko ? new Date(ko).toISOString() : '',
     bookingStatus: val('mh-status'),
   };
@@ -711,7 +728,7 @@ function renderVappList() {
     el.innerHTML = `<div class="empty" style="padding:28px">Nothing ${hubAdmin.vappStatus ? hubAdmin.vappStatus.toLowerCase() : 'to show'}.</div>`;
     return;
   }
-  el.innerHTML = hubAdmin.vapps.map((v) => `<div class="mgr-item">
+  el.innerHTML = hubAdmin.vapps.map((v) => `<div class="mgr-item mgr-item-decide">
     <div class="mgr-main">
       <div class="mgr-title">${hubBadge(v.status)}<span>Zone ${esc(v.parkingZoneCode)}</span>
         <span class="mono faint">${esc(v.accreditationNumber)}</span></div>
