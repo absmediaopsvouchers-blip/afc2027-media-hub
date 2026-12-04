@@ -1,0 +1,375 @@
+'use strict';
+
+/**
+ * Media Tribune (MT) and Pitch Photo Position (PPP) requests, filed from My Hub
+ * straight into the MEO Desk Portal's own request queue.
+ *
+ * The Media Hub keeps no seat inventory of its own for these. The MEO Desk
+ * Portal (Firestore project `meo-desk-operations-portal`) owns the matches, the
+ * seat maps and the tickets; AFC's appointed approvers decide every request in
+ * the Central Dashboard, which writes the ticket ("Awaiting collection") that a
+ * desk then hands over. The Hub only:
+ *
+ *   • lists the client's matches and whether requests are being taken, using
+ *     the same switches and deadline the desks and the QR page use;
+ *   • shows the stadium's seats, free or taken, exactly as the desk map judges
+ *     them (the layout and helpers in src/meo-seatmaps are copies, not ports);
+ *   • files ticketRequests/{acr}__{matchId} with source 'hub' and an optional
+ *     preferred seat, which the Dashboard already reads;
+ *   • lets the client withdraw a request nobody has decided yet.
+ *
+ * Firestore access is the Admin SDK through the MEO service account, so the
+ * MEO firestore.rules do not apply: every check those rules make for a media
+ * request is made here instead.
+ */
+
+const meoAuth = require('./meo-auth');
+
+// The mirrored ES modules, loaded once. Dynamic import keeps this file plain
+// CommonJS on Node 20 (the production image).
+let libsPromise = null;
+function libs() {
+  if (!libsPromise) {
+    libsPromise = Promise.all([
+      import('./meo-seatmaps/ticketApproval.mjs'),
+      import('./meo-seatmaps/ticketReservations.mjs'),
+      import('./meo-seatmaps/tribuneLayout.mjs'),
+    ]).then(([approval, reservations, layout]) => ({ approval, reservations, layout }));
+  }
+  return libsPromise;
+}
+
+const MAP_LOADERS = {
+  KAS: () => import('./meo-seatmaps/KAS.mjs'),
+  PAF: () => import('./meo-seatmaps/PAF.mjs'),
+};
+const layoutCache = new Map();
+async function layoutFor(venueCode) {
+  if (!MAP_LOADERS[venueCode]) return null;
+  if (!layoutCache.has(venueCode)) {
+    const { layout } = await libs();
+    const raw = (await MAP_LOADERS[venueCode]()).default;
+    layoutCache.set(venueCode, layout.normalizeLayout(raw));
+  }
+  return layoutCache.get(venueCode);
+}
+
+// ---- the Firestore handle ----------------------------------------------------
+
+let injectedDb = null;
+/** Tests and the local fake-MEO launcher hand in a stand-in database. */
+function __setDbForTests(db) { injectedDb = db; }
+function db() { return injectedDb || meoAuth.firestore || null; }
+function connected() { return !!db(); }
+
+class TicketError extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const NOTES_MAX = 500;
+const OPEN = ['Pending', 'Waitlisted'];
+
+const ZONE_NAMES = { MT: 'Media Tribune', PPP: 'Pitch Photo Positions' };
+
+// ---- reads -------------------------------------------------------------------
+
+async function readSettings() {
+  const snap = await db().doc('appSettings/theme').get();
+  const data = snap.exists ? (snap.data() || {}) : {};
+  return {
+    enabled: (data.moduleFlags || {}).mediaTicketing === true,
+    reservations: data.ticketReservations || null,
+    seatCategories: data.ticketSeatCategories || null,
+  };
+}
+
+async function readMatch(matchId) {
+  const snap = await db().collection('ticketMatches').doc(matchId).get();
+  return snap.exists ? { id: snap.id, ...snap.data() } : null;
+}
+
+/** The seat map shards of a match, merged: { local: 'A' | 'B' }. */
+async function readSeatMap(matchId) {
+  const snap = await db().collection('ticketMatches').doc(matchId).collection('seatMaps').get();
+  const seats = {};
+  for (const d of snap.docs) Object.assign(seats, (d.data() || {}).seats || {});
+  return seats;
+}
+
+/** Seats the desks may issue at this stadium (null = no map: the whole inventory). */
+async function issuableFor(venueCode, settings) {
+  const layout = await layoutFor(venueCode);
+  if (!layout) return null;
+  const L = (await libs()).layout;
+  const venue = await db().collection('ticketVenues').doc(venueCode).get();
+  const categories = L.resolveCategories(settings.seatCategories);
+  const overrides = L.cleanOverrides(venue.exists ? (venue.data() || {}).seatCategories : null);
+  return L.issuableLocals(layout, categories, overrides);
+}
+
+/**
+ * The MEO category code for a Hub profile. MEO stores the codes (PHO, PRE,
+ * NRH, DIG…); profiles set up by hand may say PHOTO or PRESS.
+ */
+function roleCode(category) {
+  const c = String(category || '').trim().toUpperCase();
+  if (c.startsWith('PHO')) return 'PHO';
+  if (c === 'PRESS') return 'PRE';
+  return c;
+}
+
+function zoneForRole(role) {
+  const r = roleCode(role);
+  if (r === 'PHO') return 'PPP';
+  if (['PRE', 'NRH', 'DIG'].includes(r)) return 'MT';
+  return null;
+}
+
+function kickoffIso(match, R) {
+  const ms = R.kickoffMs(match);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
+/** What the client sees of their own request. Staff-only fields never leave. */
+function publicRequest(r) {
+  if (!r) return null;
+  return {
+    status: r.status,
+    zone: r.zone,
+    seatCode: r.seatCode || '',
+    assignedSeat: r.status === 'Approved' ? (r.assignedSeat || '') : '',
+    declineReason: r.status === 'Declined' ? (r.declineReason || '') : '',
+    createdAt: r.createdAt || null,
+    source: r.source || '',
+  };
+}
+
+function publicTicket(t) {
+  if (!t) return null;
+  return {
+    seatCode: t.seatCode,
+    zone: t.zone,
+    // A claim without a status was handed over on the spot (Collected).
+    status: t.status === 'Approved' ? 'Awaiting collection' : 'Collected',
+  };
+}
+
+/**
+ * The client's matches: every MEO ticket match from today on, with whether a
+ * request can be filed now and what they already have for it.
+ * @param client the Hub client profile (req.client)
+ */
+async function listForClient(client, now = Date.now()) {
+  if (!connected()) return { connected: false, enabled: false, zone: null, matches: [] };
+  const { reservations: R, approval: A } = await libs();
+  const settings = await readSettings();
+  const role = roleCode(client.category);
+  const zone = zoneForRole(role);
+  const acr = client.accreditationNumber;
+  if (!settings.enabled) return { connected: true, enabled: false, zone, role, matches: [] };
+
+  const [matchesSnap, requestsSnap, claimsSnap] = await Promise.all([
+    db().collection('ticketMatches').get(),
+    db().collection('ticketRequests').where('clientId', '==', acr).get(),
+    db().collection('ticketClaims').where('clientId', '==', acr).get(),
+  ]);
+  const requests = new Map(requestsSnap.docs.map((d) => [d.data().matchId, d.data()]));
+  const claims = new Map(claimsSnap.docs.map((d) => [d.data().matchId, d.data()]));
+
+  // "From today on", in venue time (+03:00), like the desks count matchday.
+  const today = new Date(now + 3 * 3600 * 1000).toISOString().slice(0, 10);
+  const matches = [];
+  for (const d of matchesSnap.docs) {
+    const m = { id: d.id, ...d.data() };
+    if (!m.date || m.date < today) continue;
+    const cfg = R.matchReservations(m, settings.reservations);
+    const zoneOn = !!(zone && cfg[zone]);
+    const cut = R.cutoffMs(m, cfg);
+    const closedForRole = A.matchClosedRoles(m).includes(role);
+    const request = requests.get(m.id) || null;
+    const ticket = claims.get(m.id) || null;
+    matches.push({
+      id: m.id,
+      teams: (m.teams || []).filter(Boolean),
+      venueCode: m.venueCode || '',
+      venueName: m.venueName || '',
+      date: m.date,
+      kickoffTime: m.kickoffTime || '',
+      kickoffAt: kickoffIso(m, R),
+      closesAt: Number.isFinite(cut) ? new Date(cut).toISOString() : null,
+      zoneOn,
+      closedForRole,
+      requestsOpen: !!zone && !closedForRole && m.status !== 'closed' && R.requestsOpen(m, zone, cfg, now),
+      request: publicRequest(request),
+      ticket: publicTicket(ticket),
+    });
+  }
+  matches.sort((a, b) => String(a.kickoffAt || a.date).localeCompare(String(b.kickoffAt || b.date)));
+  return { connected: true, enabled: true, zone, role, matches };
+}
+
+/**
+ * The seats of the client's zone at one match, as the desk map shows them.
+ * MT: the stadium drawing (when there is one) with each desk seat's state.
+ * PPP: the pitch positions by side, plus any photo seats on the tribune.
+ */
+async function seatsForClient(client, matchId) {
+  if (!connected()) throw new TicketError(503, 'MEO_OFFLINE', 'Match tickets are not available right now.');
+  const { approval: A, layout: L } = await libs();
+  const settings = await readSettings();
+  if (!settings.enabled) throw new TicketError(409, 'TICKETS_OFF', 'Match tickets are not open yet.');
+  const zone = zoneForRole(client.category);
+  if (!zone) throw new TicketError(403, 'ZONE_NOT_ELIGIBLE', 'Your accreditation category does not include Media Tribune or pitch photo tickets.');
+  const match = await readMatch(matchId);
+  if (!match) throw new TicketError(404, 'MATCH_NOT_FOUND', 'That match is no longer listed.');
+
+  const [seatMap, issuable] = await Promise.all([readSeatMap(matchId), issuableFor(match.venueCode, settings)]);
+  const free = new Set(A.freeSeats(match, seatMap, zone, issuable));
+  const code = match.venueCode || '';
+  const stateOf = (local) => (free.has(`${code}-${local}`) ? 'free' : seatMap[local] === 'A' ? 'taken' : 'off');
+
+  const out = { matchId, zone, zoneName: ZONE_NAMES[zone], venueCode: code, venueName: match.venueName || '', freeCount: free.size };
+
+  if (zone === 'MT') {
+    const layout = await layoutFor(code);
+    if (layout) {
+      out.map = {
+        width: layout.width,
+        height: layout.height,
+        backdrop: layout.backdrop,
+        desks: layout.desks.map((d) => ({
+          n: d.n, cx: d.cx, cy: d.cy, w: d.w, h: d.h, rot: d.rot,
+          seats: d.seats.map((s) => ({ letter: s.letter, local: s.local, cx: s.cx, cy: s.cy, w: s.w, h: s.h, rot: s.rot, state: stateOf(s.local) })),
+        })),
+      };
+    } else {
+      // No drawing for this stadium: the plain desk grid, as the desks see it.
+      const { mtDesks } = A.matchInventory(match);
+      out.grid = [];
+      for (let n = 1; n <= mtDesks; n++) {
+        const pad = String(n).padStart(3, '0');
+        out.grid.push({ n, seats: ['A', 'B', 'C'].map((letter) => ({ letter, local: `MT-D${pad}-${letter}`, state: stateOf(`MT-D${pad}-${letter}`) })) });
+      }
+    }
+  } else {
+    const { pppPositions } = A.matchInventory(match);
+    const venue = await db().collection('ticketVenues').doc(code).get();
+    const segments = A.pitchSegmentsFor(venue.exists ? venue.data() : null, pppPositions);
+    out.pitch = segments.map((s) => {
+      const positions = [];
+      for (let p = s.from; p <= Math.min(s.to, pppPositions); p++) {
+        const local = `PPP-P${String(p).padStart(3, '0')}`;
+        positions.push({ n: p, local, state: stateOf(local) });
+      }
+      return { side: s.side, positions };
+    });
+    if (issuable) {
+      out.tribunePhoto = [...issuable].filter((l) => l.startsWith('PPP-T')).sort()
+        .map((local) => ({ local, label: local.replace('PPP-T', ''), state: stateOf(local) }));
+    }
+  }
+  return out;
+}
+
+/**
+ * File a request: ticketRequests/{acr}__{matchId}, source 'hub'.
+ * Mirrors what MEO's rules check for a media request, plus the preferred seat.
+ */
+async function fileRequest(client, matchId, { seatCode = '', notes = '' } = {}, now = Date.now()) {
+  if (!connected()) throw new TicketError(503, 'MEO_OFFLINE', 'Match tickets are not available right now.');
+  const { approval: A, reservations: R } = await libs();
+  const settings = await readSettings();
+  if (!settings.enabled) throw new TicketError(409, 'TICKETS_OFF', 'Match tickets are not open yet.');
+
+  const acr = String(client.accreditationNumber || '').trim();
+  const role = roleCode(client.category);
+  const zone = zoneForRole(role);
+  if (!zone) throw new TicketError(403, 'ZONE_NOT_ELIGIBLE', 'Your accreditation category does not include Media Tribune or pitch photo tickets.');
+  const cleanNotes = String(notes || '').trim().slice(0, NOTES_MAX);
+  const wanted = String(seatCode || '').trim().toUpperCase();
+
+  const match = await readMatch(matchId);
+  if (!match) throw new TicketError(404, 'MATCH_NOT_FOUND', 'That match is no longer listed.');
+  if (A.matchClosedRoles(match).includes(role)) throw new TicketError(409, 'CATEGORY_CLOSED', `${role} tickets are closed for this match.`);
+  const cfg = R.matchReservations(match, settings.reservations);
+  if (match.status === 'closed' || !R.requestsOpen(match, zone, cfg, now)) {
+    throw new TicketError(409, 'REQUESTS_CLOSED', `${ZONE_NAMES[zone]} requests for this match are closed. Ask at the Media Desk on matchday.`);
+  }
+
+  let issuable = null;
+  if (wanted) {
+    const seat = A.parseSeatCode(wanted);
+    if (!seat || seat.venueCode !== match.venueCode || seat.zone !== zone) {
+      throw new TicketError(400, 'BAD_SEAT', 'Pick a seat from the map.');
+    }
+    issuable = await issuableFor(match.venueCode, settings);
+  }
+
+  const reqRef = db().collection('ticketRequests').doc(R.ticketRequestId(acr, matchId));
+  const doc = {
+    clientId: acr,
+    matchId,
+    zone,
+    source: 'hub',
+    status: 'Pending',
+    email: String(client.email || '').slice(0, 200),
+    clientName: String(client.fullName || '').slice(0, 200),
+    clientRole: role,
+    agencyName: String(client.organization || '').slice(0, 200),
+    seatCode: wanted,
+    venueName: String(match.venueName || '').slice(0, 200),
+    notes: cleanNotes,
+    createdAt: new Date(now).toISOString(),
+  };
+
+  await db().runTransaction(async (tx) => {
+    const existing = await tx.get(reqRef);
+    if (existing.exists) {
+      const st = (existing.data() || {}).status;
+      throw new TicketError(409, 'ALREADY_REQUESTED', st === 'Declined'
+        ? 'Your request for this match was declined. The Media Desk can help on matchday.'
+        : 'You already have a request for this match.');
+    }
+    const held = await tx.get(db().collection('ticketClaims').where('matchId', '==', matchId).where('clientId', '==', acr));
+    if (!held.empty) throw new TicketError(409, 'ALREADY_HOLDS_TICKET', 'You already hold a ticket for this match.');
+    if (wanted) {
+      const local = A.parseSeatCode(wanted).local;
+      const shard = await tx.get(db().collection('ticketMatches').doc(matchId).collection('seatMaps').doc(A.shardForLocal(local)));
+      const value = shard.exists ? ((shard.data() || {}).seats || {})[local] : undefined;
+      if (value || !A.seatIssuable(local, issuable)) {
+        throw new TicketError(409, 'SEAT_TAKEN', `${wanted} is no longer free. Pick another seat, or send the request without one.`);
+      }
+    }
+    tx.create(reqRef, doc);
+  });
+  return publicRequest(doc);
+}
+
+/** Withdraw a request nobody has decided yet. */
+async function withdrawRequest(client, matchId) {
+  if (!connected()) throw new TicketError(503, 'MEO_OFFLINE', 'Match tickets are not available right now.');
+  const { reservations: R } = await libs();
+  const ref = db().collection('ticketRequests').doc(R.ticketRequestId(client.accreditationNumber, matchId));
+  await db().runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new TicketError(404, 'NO_REQUEST', 'There is no request for this match.');
+    const st = (snap.data() || {}).status;
+    if (!OPEN.includes(st)) throw new TicketError(409, 'ALREADY_DECIDED', `Your request is already ${String(st).toLowerCase()} and can no longer be withdrawn.`);
+    tx.delete(ref);
+  });
+}
+
+module.exports = {
+  TicketError,
+  connected,
+  zoneForRole,
+  listForClient,
+  seatsForClient,
+  fileRequest,
+  withdrawRequest,
+  __setDbForTests,
+};

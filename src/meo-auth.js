@@ -210,6 +210,8 @@ function profileFieldsFromMeoClient(meoClient, existing) {
 module.exports = {
   get configured() { return configured; },
   get initError() { return initError; },
+  /** The MEO Firestore handle (null when unconfigured) — meo-tickets.js shares it. */
+  get firestore() { return configured ? db : null; },
   lookupClientByEmail,
   lookupClientByAccreditation,
   profileFieldsFromMeoClient,

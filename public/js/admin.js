@@ -37,7 +37,7 @@ const ADMIN_TABS = [
   // Client Hub — rendered by public/js/admin-hub.js.
   { id: 'corrections', label: 'Profile Corrections', group: 'hub' },
   { id: 'clients',   label: 'Client Profiles', group: 'hub' },
-  { id: 'matches',   label: 'Matches & Seating', group: 'hub' },
+  { id: 'matches',   label: 'Matches', group: 'hub' },
   { id: 'permits',   label: 'Parking Permits', group: 'hub' },
   { id: 'staff',     label: 'Staff Accounts', group: 'access' },
   { id: 'apptabs',   label: 'App Tabs',    group: 'system' },

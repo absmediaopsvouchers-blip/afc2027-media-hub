@@ -2,8 +2,9 @@
 
 /* =============================================================================
    Media Client app — four tabs:
-     1. Meal Voucher Request   2. Press Conferences
-     3. News & Media Updates   4. Transport & Shuttle Info
+     1. Press Conferences      2. News & Media Updates
+     3. Transport & Shuttles   4. My Hub (sign-in: meals, match tickets,
+                                  parking, profile — see client-hub.js)
    ========================================================================== */
 
 // Built-in client-app tabs. Admins can rename, reorder, or hide any of these
@@ -11,13 +12,13 @@
 // are merged into the render below. Icons and route ids stay fixed so the
 // hash-driven navigation keeps working across renames.
 const TABS = [
-  { id: 'voucher', label: 'Voucher', icon: 'ticket' },
   { id: 'press', label: 'Press', icon: 'mic' },
   { id: 'news', label: 'News', icon: 'news' },
   { id: 'transport', label: 'Transport', icon: 'bus' },
-  // My Hub is the Client Hub: accreditation profile, correction requests and
-  // match services. It renders a sign-in card of its own until the journalist
-  // signs in with the email + accreditation pair, so it is always visible.
+  // My Hub is the Client Hub: meal vouchers, match tickets, parking permits and
+  // the accreditation profile. It renders a sign-in card of its own until the
+  // journalist signs in with the email + accreditation pair, so it is always
+  // visible. Meal vouchers live only here, behind that sign-in.
   { id: 'me', label: 'My Hub', icon: 'users' },
 ];
 
@@ -25,7 +26,7 @@ const TABS = [
 const CUSTOM_TAB_ICON = { 'static': 'file', 'feed': 'news', 'external-link': 'arrow' };
 
 // Maps each built-in tab id to its i18n string key for bilingual nav labels.
-const TAB_I18N_KEY = { voucher: 'tab.voucher', press: 'tab.press', news: 'tab.news', transport: 'tab.transport', me: 'tab.me' };
+const TAB_I18N_KEY = { press: 'tab.press', news: 'tab.news', transport: 'tab.transport', me: 'tab.me' };
 
 function customTabId(t) { return 'ct-' + t.id; }
 
@@ -71,36 +72,26 @@ function resolveDefaultTab() {
   const tabs = allTabs();
   if (configured && tabs.some((t) => t.id === configured)) return configured;
   if (tabs.some((t) => t.id === 'news')) return 'news';
-  return tabs.length ? tabs[0].id : 'voucher';
+  return tabs.length ? tabs[0].id : 'news';
 }
 
-// Returning users only enter their email — we cache it locally so the form is
-// pre-filled and the accreditation field stays hidden on subsequent visits.
+// The address last used to sign in to My Hub, pre-filled on its sign-in card.
 const EMAIL_KEY = 'mh.email';
-// Closed-loop auth: the signed-in identity for the Meals/Voucher flow, cached
-// so the user stays signed in across reloads and devices sync by accreditation.
-const AUTH_KEY = 'mh.auth';
-// Today's issued vouchers are cached locally (with their QR images) so they
-// survive closing/reopening the app and are even viewable offline at the counter.
-const VOUCHERS_KEY = 'mh.vouchers';
+// What the old open voucher flow kept on the device. Removed at start so no
+// stale identity is left behind; My Hub caches its own vouchers (client-hub.js).
+const LEGACY_KEYS = ['mh.auth', 'mh.vouchers'];
 
 const state = {
-  tab: 'voucher',
+  tab: 'news',
   locations: [],
   customTabs: [], // admin-managed extra tabs
   meta: null,
-  ticketPoll: null, // interval id for live voucher-status polling
-  myVouchers: [], // this user's vouchers for today (server-backed + cached)
-  myVouchersDate: null,
   news: [], // last-loaded news list (for attachment lookups)
   transport: [], // last-loaded shuttle routes (with timetable + service status)
   training: [], // last-loaded training-site sessions
   pushEndpoint: '', // this browser's push endpoint, when it has one
   trackedDepartures: new Map(), // "routeId|departureId" -> subscription row
   newsDeepLinkId: null, // article id to scroll to/highlight, set from a #news?article=ID hash
-  auth: null, // signed-in identity for the Meals flow: { email, accreditationNumber, strict, name }
-  // Persisted across tab switches so a half-filled form survives navigation.
-  form: { email: '', acc: '', known: null, locationId: '', meal: '' },
 };
 
 const view = () => document.getElementById('view');
@@ -147,15 +138,7 @@ function init() {
   applyLogo(THEME.logo);
   applyBrandTextFromTheme(THEME);
 
-  // Restore the cached email so returning users skip re-entering it.
-  const cached = localStorage.getItem(EMAIL_KEY);
-  if (cached) state.form.email = cached;
-
-  // Restore the signed-in Meals identity (closed-loop auth).
-  try {
-    const savedAuth = JSON.parse(localStorage.getItem(AUTH_KEY) || 'null');
-    if (savedAuth && savedAuth.email) { state.auth = savedAuth; state.form.email = savedAuth.email; }
-  } catch (e) { /* ignore malformed cache */ }
+  try { LEGACY_KEYS.forEach((k) => localStorage.removeItem(k)); } catch (e) { /* storage may be blocked */ }
 
   buildNavs();
 
@@ -164,6 +147,7 @@ function init() {
   // selects which article to scroll to and highlight once News renders.
   const { tabId, articleId } = parseHash();
   if (TABS.some((t) => t.id === tabId)) state.tab = tabId;
+  if (tabId === 'voucher') { state.tab = 'me'; HubNav.section = 'meals'; }
   if (articleId) {
     state.newsDeepLinkId = articleId;
     // The article id has been read into state — take it back out of the address
@@ -225,19 +209,8 @@ async function loadConfig() {
     if (allTabs().some((t) => t.id === tabId)) state.tab = tabId;
     applyLogo(THEME.logo);
     applyBrandTextFromTheme(THEME, meta);
-    if (!state.form.locationId && state.locations.length) {
-      // Default to the first venue that actually offers meals (skips Training etc.).
-      const first = state.locations.find((l) => l.allowedMeals && l.allowedMeals.length);
-      if (first) {
-        state.form.locationId = first.id;
-        state.form.meal = first.allowedMeals[0];
-      }
-    }
     // Load managed categories (for the News feed badges).
     await loadCategories();
-    // Restore today's saved vouchers, then refresh from the server.
-    loadCachedVouchers();
-    if (isEmailLike(state.form.email)) fetchMyVouchers(state.form.email);
   } catch (e) { /* render will show errors per-tab */ }
 }
 
@@ -297,6 +270,8 @@ function updateNavScrollIndicator(nav) {
  */
 function onHashNavigation() {
   const { tabId, articleId } = parseHash();
+  // The old Meals tab: its vouchers now live in My Hub.
+  if (tabId === 'voucher') { HubNav.section = 'meals'; go('me'); return; }
   if (!tabId || !allTabs().some((t) => t.id === tabId)) return;
 
   if (articleId) {
@@ -311,7 +286,7 @@ function onHashNavigation() {
   }
 
   state.tab = tabId;
-  stopTicketPoll();
+  hubStopPolling();
   updateNavActive();
   render();
   scrollViewTop();
@@ -327,7 +302,7 @@ function go(tab) {
   }
   state.tab = tab;
   location.hash = tab;
-  stopTicketPoll();
+  hubStopPolling();
   updateNavActive();
   render();
   scrollViewTop();
@@ -346,7 +321,6 @@ function updateNavActive() {
 
 function render() {
   updateNavActive();
-  if (state.tab === 'voucher') return renderVoucher();
   if (state.tab === 'press') return renderPress();
   if (state.tab === 'news') return renderNews();
   if (state.tab === 'transport') return renderTransport();
@@ -354,9 +328,9 @@ function render() {
   const def = allTabs().find((t) => t.id === state.tab && t.custom);
   if (def) return renderCustomTab(def.custom);
   // Unknown tab (e.g. a custom tab that was deleted) — fall back home.
-  state.tab = 'voucher';
+  state.tab = 'news';
   updateNavActive();
-  return renderVoucher();
+  return renderNews();
 }
 
 /* ---- admin-managed custom tabs --------------------------------------------- */
@@ -430,587 +404,6 @@ function emptyHtml(msg) { return `<div class="card card-pad empty">${ICONS.info}
 /** Empty-state card whose message is a bilingual i18n key. */
 function emptyHtmlT(key) { return `<div class="card card-pad empty">${ICONS.info}<div>${tHtml(key)}</div></div>`; }
 function errorHtml(msg) { return `<div class="alert alert-error">${ICONS.alert}<div>${esc(msg)}</div></div>`; }
-
-/* =============================================================================
-   TAB 1 — Meal Voucher Request
-   ========================================================================== */
-
-function renderVoucher() {
-  // Closed-loop gate: the Meals flow requires a validated, accredited email.
-  // News / Transport / Press stay public — only this tab is gated.
-  if (!state.auth || !state.auth.email) return renderMealsLogin();
-  return renderVoucherForm();
-}
-
-/* ---- Meals login gate ----------------------------------------------------- */
-
-function renderMealsLogin(errorMsg) {
-  const f = state.form;
-  view().innerHTML = `
-    ${pageHeadT('meals.title', 'meals.login.sub')}
-    <div class="card card-gold meals-login-card">
-      <div id="login-alert">${errorMsg ? `<div class="alert alert-error login-error">${ICONS.ban}<div>${esc(errorMsg)}</div></div>` : ''}</div>
-      <div class="field">
-        <label for="login-email">${tHtml('meals.email.label')}</label>
-        <input class="input" id="login-email" type="email" inputmode="email" autocomplete="email"
-               placeholder="you@press.example" value="${esc(f.email)}">
-      </div>
-      <button class="btn btn-primary btn-block" id="login-submit">${ICONS.lock}<span>${tHtml('meals.continue')}</span></button>
-      <p class="meals-login-hint">Only media registered at the MMC/SMC Media Welcome desk can generate meal vouchers.</p>
-    </div>
-  `;
-  const emailEl = document.getElementById('login-email');
-  const submit = () => doMealsLogin(emailEl.value.trim().toLowerCase());
-  document.getElementById('login-submit').addEventListener('click', submit);
-  emailEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
-  emailEl.focus();
-}
-
-async function doMealsLogin(email) {
-  if (!isEmailLike(email)) { renderMealsLogin('Please enter a valid email address.'); return; }
-  state.form.email = email;
-  const btn = document.getElementById('login-submit');
-  if (btn) { btn.disabled = true; btn.innerHTML = `<span class="spinner" style="width:18px;height:18px;border-width:2px;margin:0"></span><span>Checking…</span>`; }
-
-  try {
-    const r = await API.post('/auth/login', { email });
-    // Persist the signed-in identity.
-    state.auth = {
-      email,
-      accreditationNumber: r.accreditationNumber || null,
-      strict: !!r.strict,
-      name: r.name || '',
-    };
-    try { localStorage.setItem(AUTH_KEY, JSON.stringify(state.auth)); } catch (e) { /* storage may be blocked */ }
-    rememberEmail(email);
-    // Cross-device: if an active voucher already exists, jump straight to it.
-    renderVoucherForm();
-  } catch (e) {
-    // 403 → the exact closed-loop rejection message; other errors shown plainly.
-    renderMealsLogin(e.message);
-  }
-}
-
-function signOutMeals() {
-  state.auth = null;
-  state.myVouchers = [];
-  try { localStorage.removeItem(AUTH_KEY); } catch (e) { /* ignore */ }
-  stopTicketPoll();
-  renderMealsLogin();
-}
-
-/* ---- Voucher form (post-login) -------------------------------------------- */
-
-function renderVoucherForm() {
-  const f = state.form;
-  const strict = !!(state.auth && state.auth.strict);
-  // In strict mode the accreditation comes from the roster — never asked for.
-  // In legacy mode we still ask first-timers for their accreditation number.
-  const showAccRow = !strict && f.known !== true;
-  view().innerHTML = `
-    ${pageHeadT('meals.title', 'meals.form.sub')}
-    <div class="signed-in-bar">
-      ${ICONS.check}
-      <span>${esc(tText('meals.signedInAs'))} <strong>${esc(state.auth.email)}</strong>${state.auth.accreditationNumber ? ` · <span class="mono">${esc(state.auth.accreditationNumber)}</span>` : ''}</span>
-      <button type="button" class="link-btn" id="v-signout">${ICONS.logout}<span>${tHtml('meals.signout')}</span></button>
-    </div>
-    <div id="v-result"></div>
-    <div id="v-mine"></div>
-    <div class="card card-gold card-pad" id="v-form-card">
-      <div id="v-alert"></div>
-      <div class="field ${showAccRow ? '' : 'hidden'}" id="v-acc-row">
-        <label for="v-acc">Accreditation number <span class="hint">— first request only</span></label>
-        <input class="input" id="v-acc" type="text" autocomplete="off"
-               placeholder="AFC-MED-00000" value="${esc(f.acc)}">
-      </div>
-      <div class="field">
-        <label for="v-location">Location</label>
-        <select class="select" id="v-location">${locationOptions(f.locationId)}</select>
-      </div>
-      <div class="field">
-        <label>Meal type</label>
-        <div class="seg" id="v-meal"></div>
-      </div>
-      <button class="btn btn-primary btn-block" id="v-submit">${ICONS.ticket}<span>${tHtml('meals.generate')}</span></button>
-    </div>
-  `;
-
-  if (!state.locations.length) {
-    document.getElementById('v-alert').innerHTML =
-      `<div class="alert alert-error">${ICONS.alert}<div>Could not load locations. Is the server running?</div></div>`;
-  }
-
-  document.getElementById('v-signout').addEventListener('click', signOutMeals);
-  wireVoucherForm();
-  renderMyVouchers();
-  // Cross-device retrieval: pull any active voucher for this identity and show
-  // it straight away, so a voucher made on a laptop appears on the phone.
-  fetchActiveForAuth();
-}
-
-/** Fetch the signed-in user's voucher(s) for today and list them (each tappable
- *  to reveal its QR). We deliberately do NOT auto-open a ticket — logging in
- *  just lands you on the tab with your existing vouchers + the request form, so
- *  nothing looks auto-generated. Cross-device still works: a voucher made on a
- *  laptop shows in this list on the phone, ready to tap. */
-async function fetchActiveForAuth() {
-  if (!state.auth) return;
-  try {
-    let data;
-    if (state.auth.strict && state.auth.accreditationNumber) {
-      data = await API.get('/vouchers/active?accreditation=' + encodeURIComponent(state.auth.accreditationNumber));
-    } else {
-      data = await API.get('/vouchers?email=' + encodeURIComponent(state.auth.email));
-    }
-    state.myVouchers = data.vouchers || [];
-    state.myVouchersDate = data.date;
-    saveCachedVouchers();
-    renderMyVouchers();
-  } catch (e) { /* best-effort — the form still works */ }
-}
-
-function locationOptions(selectedId) {
-  const groups = { MMC: 'Media Centres', Stadium: 'Stadiums', Training: 'Training Sites' };
-  let html = '';
-  for (const type of Object.keys(groups)) {
-    // Only list venues that actually offer meals (Training Sites are excluded).
-    const locs = state.locations.filter((l) => l.type === type && l.allowedMeals && l.allowedMeals.length);
-    if (!locs.length) continue;
-    html += `<optgroup label="${esc(groups[type])}">`;
-    for (const l of locs) {
-      // Stadiums on non-matchdays are shown but disabled, so the operator sees
-      // the venue exists and understands why it's unavailable.
-      const closed = l.operatingToday === false;
-      const suffix = closed ? ' — closed today' : quotaSuffix(l);
-      const disabledAttr = (closed || allMealsExhausted(l)) ? 'disabled' : '';
-      html += `<option value="${esc(l.id)}" ${l.id === selectedId ? 'selected' : ''} ${disabledAttr}>${esc(l.name)}${esc(suffix)}</option>`;
-    }
-    html += '</optgroup>';
-  }
-  return html;
-}
-
-/** " · 12 left" / " · full" / '' — an at-a-glance quota hint on the option label. */
-function quotaSuffix(loc) {
-  const meals = loc.allowedMeals || [];
-  const parts = [];
-  let allSet = meals.length > 0;
-  let allExhausted = meals.length > 0;
-  for (const meal of meals) {
-    const q = loc.quotas && loc.quotas[meal];
-    if (!q || q.unlimited) { allSet = false; allExhausted = false; break; }
-    if (!q.exhausted) allExhausted = false;
-  }
-  if (allSet && allExhausted) return ' — quota fully claimed';
-  return '';
-}
-
-function allMealsExhausted(loc) {
-  const meals = loc.allowedMeals || [];
-  if (!meals.length) return false;
-  for (const meal of meals) {
-    const q = loc.quotas && loc.quotas[meal];
-    if (!q || q.unlimited || !q.exhausted) return false;
-  }
-  return true;
-}
-
-// Display metadata for each meal type. The set of meals a venue offers comes
-// from the server (location.allowedMeals), so the policy lives in one place.
-const MEAL_META = {
-  Lunch: { label: 'Lunch', sub: 'Midday service' },
-  Dinner: { label: 'Dinner', sub: 'Evening service' },
-  Meal: { label: 'Media Café Meal', sub: 'One per day' },
-};
-
-function mealsFor(locationId) {
-  const loc = state.locations.find((l) => l.id === locationId);
-  return (loc && loc.allowedMeals) ? loc.allowedMeals : [];
-}
-
-function mealSegHtml(allowed, selected, loc) {
-  return allowed.map((v) => {
-    const m = MEAL_META[v] || { label: v, sub: '' };
-    const q = loc && loc.quotas && loc.quotas[v];
-    const exhausted = q && !q.unlimited && q.exhausted;
-    const remainingSub = q && !q.unlimited ? `${q.remaining} of ${q.allocatedLimit} left` : m.sub;
-    const disabled = exhausted ? 'disabled' : '';
-    return `<button type="button" data-meal="${esc(v)}" ${disabled}
-       class="${v === selected ? 'active' : ''} ${exhausted ? 'seg-exhausted' : ''}"
-       title="${exhausted ? "Today's quota is fully claimed." : ''}">
-       <span>${esc(m.label)}</span><span class="seg-sub">${esc(remainingSub)}</span>
-     </button>`;
-  }).join('');
-}
-
-function updateMeals(locationId) {
-  const loc = state.locations.find((l) => l.id === locationId);
-  const allowed = mealsFor(locationId);
-  // If the current meal is exhausted, prefer the first meal that still has room.
-  const isPickable = (meal) => {
-    const q = loc && loc.quotas && loc.quotas[meal];
-    return !(q && !q.unlimited && q.exhausted);
-  };
-  if (!allowed.includes(state.form.meal) || !isPickable(state.form.meal)) {
-    state.form.meal = allowed.find(isPickable) || allowed[0] || '';
-  }
-  const host = document.getElementById('v-meal');
-  if (!host) return;
-  host.innerHTML = allowed.length
-    ? mealSegHtml(allowed, state.form.meal, loc)
-    : '<div class="muted" style="font-size:.9rem;padding:4px 2px">No meals are offered at this location.</div>';
-  updateVenueGate(loc);
-}
-
-/**
- * Show the appropriate warning banner for the selected venue: a stadium closed
- * for the day, or a venue whose quota is fully claimed. The submit button is
- * disabled when there's no valid path forward.
- */
-function updateVenueGate(loc) {
-  const submit = document.getElementById('v-submit');
-  if (!loc) { vClearAlert(); if (submit) submit.disabled = false; return; }
-
-  if (loc.type === 'Stadium' && loc.operatingToday === false) {
-    vAlert('quota', 'This venue is closed for catering today as there is no match scheduled.');
-    if (submit) submit.disabled = true;
-    return;
-  }
-
-  const allExhausted = allMealsExhausted(loc);
-  if (allExhausted) {
-    vAlert('quota', "Sorry, today's meal voucher quota for this venue has been fully claimed. Please check back later or visit the Media Desk.");
-    if (submit) submit.disabled = true;
-    return;
-  }
-
-  // Selected meal exhausted (but at least one other meal at this venue still has room).
-  const q = loc.quotas && loc.quotas[state.form.meal];
-  if (q && !q.unlimited && q.exhausted) {
-    vAlert('warn', `Today's ${MEAL_META[state.form.meal] ? MEAL_META[state.form.meal].label : state.form.meal} quota at ${loc.name} is fully claimed. Choose another meal type or venue.`);
-    if (submit) submit.disabled = true;
-    return;
-  }
-
-  vClearAlert();
-  if (submit) submit.disabled = false;
-}
-
-function wireVoucherForm() {
-  updateMeals(state.form.locationId);
-
-  const accEl = document.getElementById('v-acc');
-  if (accEl) accEl.addEventListener('input', (e) => { state.form.acc = e.target.value; });
-
-  document.getElementById('v-location').addEventListener('change', (e) => {
-    state.form.locationId = e.target.value;
-    updateMeals(e.target.value);
-  });
-
-  document.getElementById('v-meal').addEventListener('click', (e) => {
-    const b = e.target.closest('button[data-meal]');
-    if (!b) return;
-    state.form.meal = b.dataset.meal;
-    $all('#v-meal button').forEach((x) => x.classList.toggle('active', x === b));
-  });
-
-  document.getElementById('v-submit').addEventListener('click', submitVoucher);
-
-  // Legacy mode only: figure out whether this email is already on file so the
-  // accreditation row shows only for genuine first-timers. Strict mode never
-  // asks for accreditation (it comes from the roster).
-  if (!(state.auth && state.auth.strict) && isEmailLike(state.auth.email) && state.form.known === null) {
-    checkUser(state.auth.email);
-  }
-}
-
-async function checkUser(email) {
-  try {
-    const r = await API.get('/user/' + encodeURIComponent(email));
-    // Ignore if the user has since changed the email field.
-    if (document.getElementById('v-email') && document.getElementById('v-email').value.trim().toLowerCase() !== email) return;
-    if (r.known) { rememberEmail(email); showKnown(); }
-    else showUnknown();
-  } catch (e) { /* offline check is best-effort */ }
-}
-
-function rememberEmail(email) {
-  try { localStorage.setItem(EMAIL_KEY, email); } catch (e) { /* storage may be blocked */ }
-}
-
-function showKnown() {
-  state.form.known = true;
-  state.form.acc = '';
-  const row = document.getElementById('v-acc-row');
-  const known = document.getElementById('v-known');
-  if (row) row.classList.add('hidden');
-  if (known) {
-    known.classList.remove('hidden');
-    known.innerHTML = `<div class="note">${ICONS.check}<span>Welcome back — your accreditation is already on file.</span></div>`;
-  }
-}
-
-function showUnknown() {
-  state.form.known = false;
-  const row = document.getElementById('v-acc-row');
-  const known = document.getElementById('v-known');
-  if (row) row.classList.remove('hidden');
-  if (known) { known.classList.add('hidden'); known.innerHTML = ''; }
-}
-
-function vAlert(type, msg) {
-  const a = document.getElementById('v-alert');
-  if (!a) return;
-  const cls = type === 'warn' ? 'alert-warn'
-    : type === 'success' ? 'alert-success'
-    : type === 'info' ? 'alert-info'
-    : type === 'quota' ? 'alert-quota'
-    : 'alert-error';
-  const icon = type === 'error' ? ICONS.ban
-    : type === 'warn' ? ICONS.alert
-    : type === 'success' ? ICONS.check
-    : type === 'quota' ? ICONS.info
-    : ICONS.info;
-  a.innerHTML = `<div class="alert ${cls}">${icon}<div>${esc(msg)}</div></div>`;
-}
-function vClearAlert() { const a = document.getElementById('v-alert'); if (a) a.innerHTML = ''; }
-
-async function submitVoucher() {
-  const email = (state.auth && state.auth.email) || state.form.email;
-  const accEl = document.getElementById('v-acc');
-  const acc = accEl ? accEl.value.trim() : state.form.acc;
-  const locationId = document.getElementById('v-location').value;
-  const meal = state.form.meal;
-
-  state.form.acc = acc;
-  state.form.locationId = locationId;
-  vClearAlert();
-
-  if (!isEmailLike(email)) { signOutMeals(); return; }
-  if (!locationId) { vAlert('error', 'Please choose a location.'); return; }
-  if (!meal) { vAlert('error', 'Please choose a meal type.'); return; }
-
-  const btn = document.getElementById('v-submit');
-  btn.disabled = true;
-  btn.innerHTML = `<span class="spinner" style="width:18px;height:18px;border-width:2px;margin:0"></span><span>Generating…</span>`;
-
-  try {
-    const r = await API.post('/vouchers', { email, accreditationNumber: acc, locationId, mealType: meal });
-    rememberEmail(email);
-    addMyVoucher(r.voucher);
-    showTicket(r.voucher, r.registeredNow);
-    toast('Voucher issued', 'success');
-  } catch (e) {
-    if (e.code === 'NOT_ACCREDITED') {
-      // Roster no longer recognises this email — bounce back to the gate.
-      signOutMeals();
-      renderMealsLogin(e.message);
-      return;
-    } else if (e.code === 'ACCREDITATION_REQUIRED') {
-      showUnknown();
-      vAlert('warn', e.message);
-      const el = document.getElementById('v-acc');
-      if (el) el.focus();
-    } else if (e.code === 'LIMIT_REACHED' && e.data && e.data.voucher) {
-      // Already issued today — show the existing voucher instead of an error.
-      addMyVoucher(e.data.voucher);
-      showTicket(e.data.voucher, false);
-      toast('Voucher already issued for this meal today.', 'info');
-    } else if (e.code === 'QUOTA_EXHAUSTED' || e.code === 'STADIUM_CLOSED') {
-      vAlert('quota', e.message);
-      // Refresh locations so the UI reflects the new sold-out / closed state.
-      API.get('/locations').then((locs) => {
-        state.locations = (locs || state.locations).filter((l) => l.active !== false);
-        updateMeals(state.form.locationId);
-        // Rebuild the location dropdown so the option's suffix updates too.
-        const sel = document.getElementById('v-location');
-        if (sel) sel.innerHTML = locationOptions(state.form.locationId);
-      }).catch(() => {});
-    } else {
-      vAlert('error', e.message);
-    }
-  } finally {
-    btn.disabled = false;
-    btn.innerHTML = `${ICONS.ticket}<span>${tHtml('meals.generate')}</span>`;
-  }
-}
-
-/** Status pill shown on the ticket; updated live as the voucher is scanned. */
-function ticketStatusPill(status) {
-  if (status === 'Redeemed') return `<div class="ticket-status redeemed">${ICONS.check}<span>Redeemed</span></div>`;
-  if (status === 'Expired') return `<div class="ticket-status expired">${ICONS.ban}<span>Expired</span></div>`;
-  return `<div class="ticket-status pending"><span class="dot"></span><span>Valid · Pending</span></div>`;
-}
-
-function showTicket(v, registeredNow) {
-  stopTicketPoll();
-  const mealLabel = v.mealType === 'Meal' ? 'Media Café Meal' : v.mealType;
-  const kicker = v.locationType === 'Stadium' ? 'Stadium · Media Café' : v.locationType;
-  document.getElementById('v-result').innerHTML = `
-    <button class="btn btn-ghost btn-sm ticket-back" id="v-back">${ICONS.back}<span>${tHtml('meals.backToVouchers')}</span></button>
-    <div class="ticket">
-      <div class="ticket-top type-${esc(v.locationType)}">
-        <div>
-          <div class="t-meal">${esc(kicker)}</div>
-          <h3>${esc(mealLabel)}</h3>
-        </div>
-        <div id="ticket-status">${ticketStatusPill(v.status || 'Pending')}</div>
-      </div>
-      <div class="ticket-perf"></div>
-      <div class="ticket-body">
-        <div class="ticket-qr">${v.qr ? `<img src="${v.qr}" alt="Voucher QR code">` : '<div class="muted center">QR<br>unavailable</div>'}</div>
-        <div class="ticket-meta">
-          <div class="ticket-row"><span class="k">Voucher ID</span><span class="v mono">${esc(v.id)}</span></div>
-          <div class="ticket-row"><span class="k">Location</span><span class="v">${esc(v.locationName)}</span></div>
-          <div class="ticket-row"><span class="k">Issued</span><span class="v">${esc(fmtDateTime(v.issuedAt))}</span></div>
-          <div class="ticket-row"><span class="k">Media member</span><span class="v">${esc(v.email)}</span></div>
-        </div>
-      </div>
-      <div class="ticket-foot">${ICONS.info}<span>Show this QR code at the counter. The badge updates to “Redeemed” once scanned.</span></div>
-    </div>
-    ${registeredNow ? `<div class="alert alert-success" style="margin-top:14px">${ICONS.checkCircle}<div>Your email is now linked to accreditation <strong>${esc(v.accreditationNumber)}</strong>. Next time, just enter your email.</div></div>` : ''}
-    <button class="btn btn-ghost btn-block" id="v-again" style="margin-top:14px">${ICONS.refresh}<span>Request another voucher</span></button>
-  `;
-  document.getElementById('v-form-card').classList.add('hidden');
-  const mine = document.getElementById('v-mine');
-  if (mine) mine.classList.add('hidden');
-  scrollViewTop(true);
-  document.getElementById('v-back').addEventListener('click', closeTicket);
-  document.getElementById('v-again').addEventListener('click', closeTicket);
-
-  startTicketPoll(v.id);
-}
-
-/** Leave the ticket view and return to the voucher list + request form. */
-function closeTicket() {
-  stopTicketPoll();
-  const result = document.getElementById('v-result');
-  if (result) result.innerHTML = '';
-  const form = document.getElementById('v-form-card');
-  if (form) form.classList.remove('hidden');
-  const mine = document.getElementById('v-mine');
-  if (mine) mine.classList.remove('hidden');
-  renderMyVouchers();
-  scrollViewTop();
-}
-
-/* Open one of the user's saved vouchers (from the "today" list) as a full ticket. */
-function openSavedTicket(v) {
-  showTicket(v, false);
-}
-
-/* Live status: poll the server so the badge flips to "Redeemed" the moment
-   catering scans the voucher at the counter. */
-function startTicketPoll(id) {
-  stopTicketPoll();
-  state.ticketPoll = setInterval(async () => {
-    let r;
-    try { r = await API.get('/vouchers/' + encodeURIComponent(id)); }
-    catch (e) { return; }
-    const host = document.getElementById('ticket-status');
-    if (!host) { stopTicketPoll(); return; }
-    host.innerHTML = ticketStatusPill(r.status);
-    // Keep the saved-vouchers cache in sync so the list reflects redemption too.
-    const mv = state.myVouchers.find((x) => x.id === id);
-    if (mv && (mv.status !== r.status || mv.redeemedAt !== r.redeemedAt)) {
-      mv.status = r.status;
-      mv.redeemedAt = r.redeemedAt;
-      saveCachedVouchers(state.form.email);
-    }
-    if (r.status !== 'Pending') {
-      stopTicketPoll();
-      if (r.status === 'Redeemed') toast('Voucher redeemed at the counter — enjoy your meal!', 'success');
-    }
-  }, 4000);
-}
-
-/* =============================================================================
-   "Your vouchers — today": server-backed list, locally cached for offline use.
-   This is what keeps issued vouchers retrievable until the day rolls over, even
-   after the app is closed or reopened on another device (keyed by email).
-   ========================================================================== */
-
-function todayRef() { return (state.meta && state.meta.today) || dayStr(0); }
-
-async function fetchMyVouchers(email) {
-  if (!isEmailLike(email)) return;
-  try {
-    const r = await API.get('/vouchers?email=' + encodeURIComponent(email));
-    state.myVouchers = r.vouchers || [];
-    state.myVouchersDate = r.date || todayRef();
-    saveCachedVouchers(email);
-  } catch (e) {
-    return; // offline or error — keep whatever is cached
-  }
-  renderMyVouchers();
-}
-
-function addMyVoucher(v) {
-  state.myVouchers = (state.myVouchers || []).filter((x) => x.id !== v.id);
-  state.myVouchers.push(v);
-  state.myVouchersDate = todayRef();
-  saveCachedVouchers(state.form.email);
-}
-
-function saveCachedVouchers(email) {
-  try {
-    localStorage.setItem(VOUCHERS_KEY, JSON.stringify({
-      date: state.myVouchersDate || todayRef(),
-      email: email || state.form.email,
-      list: state.myVouchers || [],
-    }));
-  } catch (e) { /* storage may be blocked/full */ }
-}
-
-function loadCachedVouchers() {
-  try {
-    const raw = localStorage.getItem(VOUCHERS_KEY);
-    if (!raw) return;
-    const c = JSON.parse(raw);
-    if (c && c.date === todayRef()) {
-      state.myVouchers = c.list || [];
-      state.myVouchersDate = c.date;
-    } else {
-      localStorage.removeItem(VOUCHERS_KEY); // a previous day — expired
-      state.myVouchers = [];
-    }
-  } catch (e) { /* ignore corrupt cache */ }
-}
-
-function renderMyVouchers() {
-  const host = document.getElementById('v-mine');
-  if (!host) return;
-  const list = state.myVouchers || [];
-  if (!list.length) { host.innerHTML = ''; return; }
-  // Newest first.
-  const sorted = list.slice().sort((a, b) => String(b.issuedAt).localeCompare(String(a.issuedAt)));
-  host.innerHTML = `
-    <div class="section-label">Your vouchers — today</div>
-    <div class="card card-gold mine-list">${sorted.map(mineRow).join('')}</div>
-    <p class="mine-hint">${ICONS.info}<span>Saved on this device until end of day. Tap any voucher to show its QR at the counter.</span></p>`;
-  host.querySelectorAll('[data-vid]').forEach((b) => b.addEventListener('click', () => {
-    const v = state.myVouchers.find((x) => x.id === b.dataset.vid);
-    if (v) openSavedTicket(v);
-  }));
-}
-
-function mineRow(v) {
-  const meal = v.mealType === 'Meal' ? 'Media Café Meal' : v.mealType;
-  const cls = v.status === 'Redeemed' ? 'badge-green' : v.status === 'Expired' ? 'badge-gray' : 'badge-amber';
-  const dot = v.status === 'Pending' ? '<span class="dot"></span>' : '';
-  return `<button type="button" class="mine-row" data-vid="${esc(v.id)}">
-    <div class="mine-thumb">${v.qr ? `<img src="${v.qr}" alt="">` : ICONS.ticket}</div>
-    <div class="mine-main">
-      <div class="mine-meal">${esc(meal)}</div>
-      <div class="mine-loc">${esc(v.locationName)}</div>
-      <div class="mine-id mono">${esc(v.id)}</div>
-    </div>
-    <span class="badge ${cls}">${dot}${esc(v.status)}</span>
-  </button>`;
-}
-function stopTicketPoll() {
-  if (state.ticketPoll) { clearInterval(state.ticketPoll); state.ticketPoll = null; }
-}
 
 /* =============================================================================
    TAB 2 — Press Conferences

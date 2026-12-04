@@ -368,11 +368,12 @@ async function renderMatchesMgr() {
   const panel = document.getElementById('panel');
   panel.innerHTML = `
     <div class="admin-head">
-      <h2>Matches &amp; seating</h2>
+      <h2>Matches</h2>
       <button class="btn btn-primary btn-sm" id="mh-add">${ICONS.plus}<span>Add match</span></button>
     </div>
-    <p class="mgr-note">${ICONS.info}<span>Media Tribune seats and Pitch Photo Positions are booked by clients against these matches.
-      A position's <strong>minimum tier</strong> is the weakest tier allowed — tier 1 can take a tier-3 seat, never the reverse.</span></p>
+    <p class="mgr-note">${ICONS.info}<span>These matches are used for vehicle parking (VAPP) requests.
+      Media Tribune and Pitch Photo Position requests come from the MEO Desk Portal's match list: clients choose a seat in My Hub,
+      and AFC approves or declines each request in the Central Dashboard.</span></p>
     <div id="mh-editor"></div>
     <div class="card" id="mh-list">${loadingHtml()}</div>`;
   document.getElementById('mh-add').addEventListener('click', () => openMatchEditor(null));
@@ -418,7 +419,6 @@ function renderHubMatchList() {
           <div class="mgr-sub">${esc(m.matchDate)} · ${esc(venueName(m.venueId))}${m.kickoffAt ? ` · KO ${esc(fmtTime(m.kickoffAt))}` : ''}</div>
         </div>
         <div class="mgr-actions">
-          <button class="btn btn-ghost btn-sm" data-inv="${esc(m.id)}">${ICONS.ticket}<span>${open ? 'Hide' : 'Inventory'}</span></button>
           <button class="btn btn-ghost btn-icon" title="Edit" data-edit-match="${esc(m.id)}">${ICONS.edit}</button>
         </div>
       </div>

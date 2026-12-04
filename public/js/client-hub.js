@@ -1,42 +1,61 @@
 'use strict';
 
 /* =============================================================================
-   Client Hub — the "My Accreditation" tab of the Media Client app.
+   My Hub — the signed-in part of the Media Client app.
    -----------------------------------------------------------------------------
-   Three things live here:
+   Everything here is behind a client session (ClientAuth), issued by
+   POST /api/auth/login for an email + accreditation pair matched together
+   against the MEO roster. Four sections under the credential pass:
 
-     • the accreditation profile, as the server is willing to show it;
-     • correction requests, so a journalist can ask the desk to fix a field
-       rather than queue at it;
-     • match services — Media Tribune seats, Pitch Photo Positions and vehicle
-       parking permits (VAPPs).
+     Meals    today's meal vouchers (QR), and a new one — vouchers exist only
+              here; the server issues them for the session's own accreditation
+     Tickets  Media Tribune seats (PRE / NRH / DIG) and Pitch Photo Positions
+              (PHO): pick a seat on the stadium map and send a request into the
+              MEO Desk Portal's queue; AFC decides it in the Central Dashboard
+     Parking  vehicle parking permits (VAPPs) per match
+     Profile  the accreditation record and correction requests
 
-   Everything is behind a client session token (ClientAuth), which is issued by
-   POST /api/auth/login against the email + accreditation pair. app.js renders
-   this tab; the rest of the client app never needs a token.
-
-   Two rules are mirrored from the server rather than trusted to it alone:
-
-     1. The Photo Bib field is only RENDERED for a photographer. The server
-        already redacts it to null for everyone else, so this is not what keeps
-        it private — it stops the UI offering a field that cannot exist, and
-        stops a correction request that would come back 403.
-     2. A field with a PENDING correction cannot be submitted again. The store
-        refuses a second one (uq_pending_correction_per_field), so without this
-        the only feedback would be a 409.
+   Mirrored rules (the server enforces them; the UI only avoids offering what
+   would be refused):
+     1. The Photo Bib is only rendered for a photographer (canViewPhotoBib).
+     2. A field with a pending correction cannot be submitted again.
+     3. Only the seats the desk map would issue are offered as free.
    ========================================================================== */
 
+/** Which My Hub section is showing. app.js sets it for the old #voucher link. */
+const HubNav = { section: 'meals' };
+
 const hubState = {
-  section: 'profile',     // 'profile' | 'services'
   profile: null,
   corrections: [],
-  matches: [],
-  bookings: [],
+  openForm: null,          // field name of the open correction form
+  vouchers: null,          // today's vouchers (null = not loaded yet)
+  voucherOpen: null,       // id of the voucher shown full size
+  mealForm: { locationId: '', meal: '' },
+  tickets: null,           // GET /me/tickets
+  seats: {},               // matchId -> GET /me/tickets/:id/seats
+  pick: null,              // { matchId, desk, seat, view: 'map' | 'list', zoom }
+  hubMatches: [],          // the Hub's own matches (parking)
   vapps: [],
-  inventory: {},          // matchId -> spots, cached per match
-  openMatchId: null,      // which match's inventory is expanded
-  openForm: null,         // field name of the open correction form
 };
+
+let hubPoll = null;
+/** Stop the live voucher-status poll (app.js calls this on every tab change). */
+function hubStopPolling() {
+  if (hubPoll) { clearInterval(hubPoll); hubPoll = null; }
+}
+
+const VOUCHER_CACHE_KEY = 'mh.hub.vouchers';
+
+/* ---- shared bits -------------------------------------------------------------- */
+
+/** MEO category code from the profile's category (PHOTO → PHO, PRESS → PRE). */
+function roleCode(category) {
+  const c = String(category || '').trim().toUpperCase();
+  if (c.startsWith('PHO')) return 'PHO';
+  if (c === 'PRESS') return 'PRE';
+  return c.slice(0, 4);
+}
 
 /**
  * Is this client a photographer? A deliberate mirror of canClientViewPhotoBib
@@ -49,40 +68,41 @@ function canViewPhotoBib(profile) {
   return cat.indexOf('PHOTO') !== -1 || cat.indexOf('PPP') !== -1;
 }
 
-// The fields a client may ask to have corrected, in the order they are shown.
-// `photoOnly` fields are not rendered at all for a non-photographer.
-const CORRECTABLE_FIELDS = [
-  { field: 'full_name', label: 'Full name', value: (p) => p.fullName || '' },
-  { field: 'organization', label: 'Organisation', value: (p) => p.organization || '' },
-  { field: 'category', label: 'Category', value: (p) => p.category || '' },
-  { field: 'locker_code', label: 'Locker code', value: (p) => (p.locker && p.locker.code) || '' },
-  {
-    field: 'gift_collected',
-    label: 'Welcome gift collected',
-    value: (p) => (p.giftCollected ? 'Yes' : 'No'),
-    choices: [{ v: 'true', label: 'Yes — I collected it' }, { v: 'false', label: 'No — I have not' }],
-  },
-  { field: 'photo_bib_number', label: 'Photo bib number', value: (p) => p.photoBibNumber || '', photoOnly: true },
-];
-
-const CORRECTION_BADGE = { PENDING: 'badge-amber', APPROVED: 'badge-green', REJECTED: 'badge-red' };
-const BOOKING_BADGE = { CONFIRMED: 'badge-green', CANCELLED: 'badge-gray' };
-const VAPP_BADGE = { PENDING: 'badge-amber', APPROVED: 'badge-green', REJECTED: 'badge-red', CANCELLED: 'badge-gray' };
-
-const INVENTORY_LABEL = {
-  MEDIA_TRIBUNE: 'Media Tribune seat',
-  PITCH_PHOTO_POSITION: 'Pitch photo position',
-};
-
-/** Fields the correction UI renders for this profile. */
-function correctableFor(profile) {
-  const photo = canViewPhotoBib(profile);
-  return CORRECTABLE_FIELDS.filter((f) => !f.photoOnly || photo);
+/** Venue time for a match (the event runs on Riyadh time wherever the phone is). */
+function matchWhen(iso, withTime = true) {
+  if (!iso) return '';
+  const opts = { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Asia/Riyadh' };
+  if (withTime) Object.assign(opts, { hour: '2-digit', minute: '2-digit', hour12: false });
+  try { return new Intl.DateTimeFormat('en-GB', opts).format(new Date(iso)); } catch (e) { return fmtDateTime(iso); }
 }
 
-/** The pending correction for a field, if the client has one open. */
-function pendingFor(field) {
-  return (hubState.corrections || []).find((c) => c.fieldName === field && c.status === 'PENDING') || null;
+function teamsOf(m) {
+  const t = (m.teams || []).filter(Boolean);
+  return t.length ? t.join(' v ') : m.id;
+}
+
+/** "KAS-MT-D017-C" → "Desk 17 · seat C";  "KAS-PPP-P045" → "Position 45". */
+function seatLabel(code) {
+  const s = String(code || '').toUpperCase();
+  let m = s.match(/MT-D(\d{3})-([A-Z])$/);
+  if (m) return `Desk ${Number(m[1])} · seat ${m[2]}`;
+  m = s.match(/PPP-P(\d{3})$/);
+  if (m) return `Position ${Number(m[1])}`;
+  m = s.match(/PPP-T([A-Z]\d{3})$/);
+  if (m) return `Tribune photo seat ${m[1]}`;
+  return s;
+}
+
+/** The big code on a ticket stub: "D17 C" / "P45". */
+function seatShort(code) {
+  const s = String(code || '').toUpperCase();
+  let m = s.match(/MT-D(\d{3})-([A-Z])$/);
+  if (m) return `D${Number(m[1])}<span>${esc(m[2])}</span>`;
+  m = s.match(/PPP-P(\d{3})$/);
+  if (m) return `P${Number(m[1])}`;
+  m = s.match(/PPP-T([A-Z]\d{3})$/);
+  if (m) return esc(m[1]);
+  return esc(s);
 }
 
 /* ---- errors ---------------------------------------------------------------- */
@@ -95,7 +115,7 @@ function hubErr(e) {
   if (e && e.status === 401) {
     ClientAuth.clear();
     hubState.profile = null;
-    toast('Your session has expired — please sign in again.', 'error');
+    toast('Your session has ended. Please sign in again.', 'error');
     renderMe();
     return;
   }
@@ -103,54 +123,56 @@ function hubErr(e) {
 }
 
 /* =============================================================================
-   TAB 5 — My Accreditation
+   My Hub
    ========================================================================== */
 
 async function renderMe() {
-  const head = pageHeadT('me.title', 'me.sub');
-  if (!ClientAuth.signedIn()) { renderHubLogin(head); return; }
+  hubStopPolling();
+  if (!ClientAuth.signedIn()) { renderHubLogin(); return; }
 
-  view().innerHTML = head + hubSignedInBar() + hubSectionNav() + `<div id="hub-body">${loadingHtml()}</div>`;
+  const p = hubState.profile || ClientAuth.profile() || {};
+  view().innerHTML = hubPassHtml(p) + hubSectionNav() + `<div id="hub-body" class="hub-body">${loadingHtml()}</div>`;
   wireHubShell();
-  if (hubState.section === 'services') await loadHubServices();
-  else await loadHubProfile();
+  const s = HubNav.section;
+  if (s === 'tickets') await loadHubTickets();
+  else if (s === 'parking') await loadHubParking();
+  else if (s === 'profile') await loadHubProfile();
+  else await loadHubMeals();
 }
 
 /* ---- sign in --------------------------------------------------------------- */
 
-function renderHubLogin(head, errorMsg) {
-  // Pre-fill from the Meals identity when there is one: the same person, the
-  // same accreditation — there is no reason to make them type it twice.
-  const auth = state.auth || {};
-  const email = auth.email || localStorage.getItem(EMAIL_KEY) || '';
-  const acr = auth.accreditationNumber || '';
-  view().innerHTML = head + `
-    <div class="card card-pad meals-login-card">
-      <div class="meals-login-hint">${tHtml('me.login.sub')}</div>
+function renderHubLogin(errorMsg) {
+  const email = localStorage.getItem(EMAIL_KEY) || '';
+  view().innerHTML = `
+    <section class="hub-login">
+      <div class="hub-login-pass" aria-hidden="true"><span class="pass-hole"></span></div>
+      <h1 class="hub-login-title">${tHtml('me.login.title')}</h1>
+      <p class="hub-login-sub">${tHtml('me.login.sub')}</p>
       ${errorMsg ? errorHtml(errorMsg) : ''}
       <div class="field"><label for="hub-email">${tHtml('meals.email.label')}</label>
         <input class="input" id="hub-email" type="email" inputmode="email" autocomplete="email"
                value="${esc(email)}" placeholder="name@agency.com"></div>
       <div class="field"><label for="hub-acr">${tHtml('me.acr.label')}</label>
-        <input class="input mono" id="hub-acr" autocomplete="off" spellcheck="false"
-               value="${esc(acr)}" placeholder="ACR-000000"></div>
+        <input class="input mono" id="hub-acr" autocomplete="off" autocapitalize="characters" spellcheck="false"
+               placeholder="As printed on your accreditation"></div>
       <button class="btn btn-primary btn-block" id="hub-signin">${ICONS.lock}<span>${tHtml('me.signin')}</span></button>
-      <div class="meals-login-hint" style="margin-top:12px">${ICONS.info}
-        <span>Both must match your accreditation record. If they do not, the MMC/SMC Media Welcome desk can help.</span></div>
-    </div>`;
+      <p class="hub-login-help">${ICONS.info}<span>Both must match your accreditation record. If they don’t, the Media Welcome desk at the MMC or the stadium can help.</span></p>
+    </section>`;
   const submit = () => doHubLogin();
   document.getElementById('hub-signin').addEventListener('click', submit);
   ['hub-email', 'hub-acr'].forEach((id) => {
     document.getElementById(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
   });
+  document.getElementById(email ? 'hub-acr' : 'hub-email').focus({ preventScroll: true });
 }
 
 async function doHubLogin() {
   const btn = document.getElementById('hub-signin');
   const email = (document.getElementById('hub-email').value || '').trim().toLowerCase();
   const accreditationNumber = (document.getElementById('hub-acr').value || '').trim();
-  if (!isEmailLike(email)) { toast('Please enter a valid email address.', 'error'); return; }
-  if (!accreditationNumber) { toast('Please enter your accreditation number.', 'error'); return; }
+  if (!isEmailLike(email)) { toast('Enter a valid email address.', 'error'); return; }
+  if (!accreditationNumber) { toast('Enter your accreditation number.', 'error'); return; }
 
   btn.disabled = true;
   try {
@@ -161,16 +183,25 @@ async function doHubLogin() {
       accreditationNumber: r.accreditationNumber,
       profile: r.profile || null,
     });
+    try { localStorage.setItem(EMAIL_KEY, email); } catch (e) { /* storage may be blocked */ }
     hubState.profile = r.profile || null;
-    hubState.section = 'profile';
-    toast('Signed in.', 'success');
+    resetHubData();
     renderMe();
   } catch (e) {
     btn.disabled = false;
-    // A failed pair is the expected case, not a fault: show the desk message
-    // the spec mandates rather than a generic failure.
-    renderHubLogin(pageHeadT('me.title', 'me.sub'), e.message);
+    // A failed pair is the expected case, not a fault: show the desk message.
+    renderHubLogin(e.message);
   }
+}
+
+function resetHubData() {
+  hubState.corrections = [];
+  hubState.vouchers = null;
+  hubState.voucherOpen = null;
+  hubState.tickets = null;
+  hubState.seats = {};
+  hubState.pick = null;
+  hubState.vapps = [];
 }
 
 function hubSignOut() {
@@ -179,46 +210,59 @@ function hubSignOut() {
   API.cpost('/auth/logout', {}).catch(() => {});
   ClientAuth.clear();
   hubState.profile = null;
-  hubState.corrections = [];
-  hubState.bookings = [];
-  hubState.vapps = [];
+  resetHubData();
+  try { localStorage.removeItem(VOUCHER_CACHE_KEY); } catch (e) { /* ignore */ }
   toast('Signed out.', 'success');
   renderMe();
 }
 
-/* ---- shell ----------------------------------------------------------------- */
+/* ---- the credential pass --------------------------------------------------- */
 
-function hubSignedInBar() {
-  const p = hubState.profile || ClientAuth.profile() || {};
-  const name = p.fullName || p.email || ClientAuth.acr();
-  return `<div class="signed-in-bar">
-    <span class="si-who">${ICONS.users}<span>${esc(name)}</span></span>
-    <span class="si-acr mono">${esc(ClientAuth.acr())}</span>
-    <button class="link-btn" id="hub-signout">${tHtml('me.signout')}</button>
-  </div>`;
+function hubPassHtml(p) {
+  const code = roleCode(p.category) || '—';
+  const zone = code === 'PHO' ? 'ppp' : ['PRE', 'NRH', 'DIG'].includes(code) ? 'mt' : 'other';
+  return `<section class="pass pass-${zone}" aria-label="Your accreditation">
+    <div class="pass-band">
+      <span class="pass-event">${esc((THEME && THEME.headerSubtitle) || (state.meta && state.meta.event) || 'AFC Asian Cup 2027')}</span>
+      <span class="pass-hole" aria-hidden="true"></span>
+    </div>
+    <div class="pass-body">
+      <div class="pass-code" title="Accreditation category">${esc(code)}</div>
+      <div class="pass-who">
+        <div class="pass-name">${esc(p.fullName || p.email || '')}</div>
+        <div class="pass-org">${esc(p.organization || '')}</div>
+        <div class="pass-acr mono">${esc(p.accreditationNumber || ClientAuth.acr())}</div>
+      </div>
+    </div>
+    <button type="button" class="pass-out" id="hub-signout">${ICONS.logout}<span>${tHtml('me.signout')}</span></button>
+  </section>`;
 }
 
 function hubSectionNav() {
   const tabs = [
+    { id: 'meals', key: 'me.tab.meals', icon: ICONS.utensils },
+    { id: 'tickets', key: 'me.tab.tickets', icon: ICONS.ticket },
+    { id: 'parking', key: 'me.tab.parking', icon: ICONS.map },
     { id: 'profile', key: 'me.tab.profile', icon: ICONS.users },
-    { id: 'services', key: 'me.tab.services', icon: ICONS.trophy },
   ];
-  return `<div class="seg hub-seg" id="hub-seg">
-    ${tabs.map((t) => `<button data-hub="${t.id}" class="${t.id === hubState.section ? 'active' : ''}">
-      ${t.icon}<span>${tHtml(t.key)}</span></button>`).join('')}
-  </div>`;
+  return `<nav class="hub-tabs" id="hub-tabs" aria-label="My Hub sections">
+    ${tabs.map((t) => `<button type="button" data-hub="${t.id}" class="${t.id === HubNav.section ? 'active' : ''}"
+      ${t.id === HubNav.section ? 'aria-current="page"' : ''}>${t.icon}<span>${tHtml(t.key)}</span></button>`).join('')}
+  </nav>`;
 }
 
 function wireHubShell() {
   const out = document.getElementById('hub-signout');
   if (out) out.addEventListener('click', hubSignOut);
-  const seg = document.getElementById('hub-seg');
-  if (seg) {
-    seg.addEventListener('click', (e) => {
+  const nav = document.getElementById('hub-tabs');
+  if (nav) {
+    nav.addEventListener('click', (e) => {
       const b = e.target.closest('button[data-hub]');
-      if (!b || b.dataset.hub === hubState.section) return;
-      hubState.section = b.dataset.hub;
+      if (!b || b.dataset.hub === HubNav.section) return;
+      HubNav.section = b.dataset.hub;
       hubState.openForm = null;
+      hubState.voucherOpen = null;
+      hubState.pick = null;
       renderMe();
     });
   }
@@ -227,15 +271,757 @@ function wireHubShell() {
 const hubBody = () => document.getElementById('hub-body');
 
 /* =============================================================================
+   Meals
+   ========================================================================== */
+
+const MEAL_META = {
+  Lunch: { label: 'Lunch', sub: 'Midday service' },
+  Dinner: { label: 'Dinner', sub: 'Evening service' },
+  Meal: { label: 'Media Café meal', sub: 'One per day' },
+};
+const mealName = (m) => (MEAL_META[m] ? MEAL_META[m].label : m);
+
+function cachedVouchers() {
+  try {
+    const c = JSON.parse(localStorage.getItem(VOUCHER_CACHE_KEY) || 'null');
+    const today = (state.meta && state.meta.today) || dayStr(0);
+    if (c && c.acr === ClientAuth.acr() && c.date === today) return c.list || [];
+  } catch (e) { /* ignore a corrupt cache */ }
+  return null;
+}
+
+function cacheVouchers(date, list) {
+  try { localStorage.setItem(VOUCHER_CACHE_KEY, JSON.stringify({ acr: ClientAuth.acr(), date, list })); } catch (e) { /* storage full */ }
+}
+
+async function loadHubMeals() {
+  // Today's vouchers survive a dead signal at the counter: show the cached
+  // copy at once, then refresh from the server.
+  if (hubState.vouchers === null) hubState.vouchers = cachedVouchers();
+  if (hubState.vouchers) renderHubMeals();
+  try {
+    const r = await API.cget('/me/vouchers');
+    hubState.vouchers = r.vouchers || [];
+    cacheVouchers(r.date, hubState.vouchers);
+  } catch (e) {
+    if (e && e.status === 401) { hubErr(e); return; }
+    if (hubState.vouchers === null) { hubState.vouchers = []; toast('Could not load your vouchers. Showing what this device has.', 'error'); }
+  }
+  renderHubMeals();
+}
+
+function renderHubMeals() {
+  const el = hubBody();
+  if (!el) return;
+  const open = hubState.voucherOpen && (hubState.vouchers || []).find((v) => v.id === hubState.voucherOpen);
+  if (open) { renderVoucherTicket(open); return; }
+  hubStopPolling();
+
+  const list = (hubState.vouchers || []).slice().sort((a, b) => String(b.issuedAt).localeCompare(String(a.issuedAt)));
+  let html = '';
+  if (list.length) {
+    html += `<h2 class="hub-h">${tHtml('meals.today')}</h2>
+      <ul class="rows">${list.map(voucherRowHtml).join('')}</ul>`;
+  }
+  html += `<h2 class="hub-h">${tHtml('meals.new')}</h2>${mealFormHtml()}`;
+  el.innerHTML = html;
+
+  el.querySelectorAll('[data-vid]').forEach((b) => b.addEventListener('click', () => {
+    hubState.voucherOpen = b.dataset.vid;
+    renderHubMeals();
+    scrollViewTop(true);
+  }));
+  wireMealForm();
+}
+
+function voucherStatusBadge(status) {
+  if (status === 'Redeemed') return `<span class="badge badge-gray">${ICONS.check}Redeemed</span>`;
+  if (status === 'Expired') return `<span class="badge badge-gray">Expired</span>`;
+  return `<span class="badge badge-green"><span class="dot"></span>Ready to use</span>`;
+}
+
+function voucherRowHtml(v) {
+  return `<li><button type="button" class="row row-btn" data-vid="${esc(v.id)}">
+    <span class="row-icon">${ICONS.utensils}</span>
+    <span class="row-main">
+      <span class="row-title">${esc(mealName(v.mealType))}</span>
+      <span class="row-sub">${esc(v.locationName)}</span>
+    </span>
+    ${voucherStatusBadge(v.status)}
+  </button></li>`;
+}
+
+function mealLocations() {
+  return (state.locations || []).filter((l) => l.allowedMeals && l.allowedMeals.length);
+}
+
+function mealExhausted(loc, meal) {
+  const q = loc && loc.quotas && loc.quotas[meal];
+  return !!(q && !q.unlimited && q.exhausted);
+}
+
+function mealFormHtml() {
+  const locs = mealLocations();
+  if (!locs.length) return emptyHtml('No venue is serving meals right now.');
+  const f = hubState.mealForm;
+  if (!locs.some((l) => l.id === f.locationId)) f.locationId = (locs.find((l) => l.operatingToday !== false) || locs[0]).id;
+  const groups = { MMC: 'Media centres', Stadium: 'Stadiums', Training: 'Training sites' };
+  let options = '';
+  for (const type of Object.keys(groups)) {
+    const ls = locs.filter((l) => l.type === type);
+    if (!ls.length) continue;
+    options += `<optgroup label="${esc(groups[type])}">` + ls.map((l) => {
+      const closed = l.operatingToday === false;
+      const full = (l.allowedMeals || []).every((m) => mealExhausted(l, m));
+      const suffix = closed ? ' (no match today)' : full ? ' (all vouchers taken)' : '';
+      return `<option value="${esc(l.id)}" ${l.id === f.locationId ? 'selected' : ''} ${closed || full ? 'disabled' : ''}>${esc(l.name + suffix)}</option>`;
+    }).join('') + '</optgroup>';
+  }
+  return `<div class="panel meal-form">
+    <div class="field"><label for="meal-loc">Where are you eating?</label>
+      <select class="select" id="meal-loc">${options}</select></div>
+    <div class="field"><span class="label" id="meal-label">Meal</span>
+      <div class="choice" id="meal-choice" role="radiogroup" aria-labelledby="meal-label"></div></div>
+    <div id="meal-alert"></div>
+    <button class="btn btn-primary btn-block" id="meal-go">${ICONS.ticket}<span>${tHtml('meals.generate')}</span></button>
+    <p class="fine">One voucher per meal, per venue, per day. Show its QR code at the counter.</p>
+  </div>`;
+}
+
+function wireMealForm() {
+  const sel = document.getElementById('meal-loc');
+  if (!sel) return;
+  sel.addEventListener('change', () => { hubState.mealForm.locationId = sel.value; paintMeals(); });
+  document.getElementById('meal-choice').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-meal]');
+    if (!b || b.disabled) return;
+    hubState.mealForm.meal = b.dataset.meal;
+    paintMeals();
+  });
+  document.getElementById('meal-go').addEventListener('click', submitMealVoucher);
+  paintMeals();
+}
+
+function paintMeals() {
+  const f = hubState.mealForm;
+  const loc = mealLocations().find((l) => l.id === f.locationId);
+  const meals = (loc && loc.allowedMeals) || [];
+  if (!meals.includes(f.meal) || mealExhausted(loc, f.meal)) f.meal = meals.find((m) => !mealExhausted(loc, m)) || meals[0] || '';
+  const host = document.getElementById('meal-choice');
+  host.innerHTML = meals.map((m) => {
+    const q = loc.quotas && loc.quotas[m];
+    const out = mealExhausted(loc, m);
+    const sub = out ? 'All taken today' : q && !q.unlimited ? `${q.remaining} left today` : (MEAL_META[m] ? MEAL_META[m].sub : '');
+    return `<button type="button" role="radio" aria-checked="${m === f.meal}" data-meal="${esc(m)}" ${out ? 'disabled' : ''}
+      class="${m === f.meal ? 'on' : ''}"><strong>${esc(mealName(m))}</strong><small>${esc(sub)}</small></button>`;
+  }).join('');
+  const alert = document.getElementById('meal-alert');
+  const go = document.getElementById('meal-go');
+  let msg = '';
+  if (loc && loc.type === 'Stadium' && loc.operatingToday === false) msg = 'This stadium has no match today, so its Media Café is closed.';
+  else if (!f.meal) msg = 'All vouchers for this venue are taken today. Try another venue or ask at the Media Desk.';
+  alert.innerHTML = msg ? `<div class="alert alert-warn">${ICONS.info}<div>${esc(msg)}</div></div>` : '';
+  go.disabled = !!msg;
+}
+
+async function submitMealVoucher() {
+  const btn = document.getElementById('meal-go');
+  const { locationId, meal } = hubState.mealForm;
+  if (!locationId || !meal) return;
+  btn.disabled = true;
+  try {
+    const r = await API.cpost('/me/vouchers', { locationId, mealType: meal });
+    upsertVoucher(r.voucher);
+    hubState.voucherOpen = r.voucher.id;
+    toast('Voucher ready. Show the QR code at the counter.', 'success');
+    renderHubMeals();
+    scrollViewTop(true);
+  } catch (e) {
+    btn.disabled = false;
+    if (e && e.code === 'LIMIT_REACHED' && e.data && e.data.voucher) {
+      // Already issued today: show that one rather than an error.
+      upsertVoucher(e.data.voucher);
+      hubState.voucherOpen = e.data.voucher.id;
+      toast('You already have this voucher today. Here it is.', 'info');
+      renderHubMeals();
+      return;
+    }
+    if (e && (e.code === 'QUOTA_EXHAUSTED' || e.code === 'STADIUM_CLOSED')) {
+      // The venue's state changed under us: refresh it and repaint the form.
+      try { state.locations = (await API.get('/locations')).filter((l) => l.active !== false); } catch (x) { /* keep */ }
+      renderHubMeals();
+    }
+    hubErr(e);
+  }
+}
+
+function upsertVoucher(v) {
+  const list = (hubState.vouchers || []).filter((x) => x.id !== v.id);
+  list.push(v);
+  hubState.vouchers = list;
+  cacheVouchers((state.meta && state.meta.today) || dayStr(0), list);
+}
+
+function renderVoucherTicket(v) {
+  const el = hubBody();
+  const kicker = v.locationType === 'Stadium' ? 'Stadium Media Café' : v.locationType === 'MMC' ? 'Main Media Centre' : v.locationType;
+  el.innerHTML = `
+    <button type="button" class="back-link" id="v-back">${ICONS.back}<span>${tHtml('meals.backToVouchers')}</span></button>
+    <article class="stub stub-meal">
+      <header class="stub-head">
+        <div>
+          <div class="stub-kicker">${esc(kicker)}</div>
+          <div class="stub-title">${esc(mealName(v.mealType))}</div>
+        </div>
+        <div id="ticket-status">${voucherStatusBadge(v.status)}</div>
+      </header>
+      <div class="stub-perf" aria-hidden="true"></div>
+      <div class="stub-qr">${v.qr ? `<img src="${v.qr}" alt="Voucher QR code ${esc(v.id)}">` : '<div class="fine">QR unavailable offline</div>'}</div>
+      <dl class="stub-meta">
+        <div><dt>Venue</dt><dd>${esc(v.locationName)}</dd></div>
+        <div><dt>Issued</dt><dd>${esc(fmtDateTime(v.issuedAt))}</dd></div>
+        <div><dt>Voucher</dt><dd class="mono">${esc(v.id)}</dd></div>
+      </dl>
+      <footer class="stub-foot">The badge turns to “Redeemed” as soon as the counter scans it.</footer>
+    </article>`;
+  document.getElementById('v-back').addEventListener('click', () => {
+    hubState.voucherOpen = null;
+    renderHubMeals();
+  });
+  if (v.status === 'Pending') startVoucherPoll(v.id);
+}
+
+/* Live status: the badge flips to "Redeemed" the moment catering scans it. */
+function startVoucherPoll(id) {
+  hubStopPolling();
+  hubPoll = setInterval(async () => {
+    let r;
+    try { r = await API.get('/vouchers/' + encodeURIComponent(id)); } catch (e) { return; }
+    const host = document.getElementById('ticket-status');
+    if (!host) { hubStopPolling(); return; }
+    host.innerHTML = voucherStatusBadge(r.status);
+    const v = (hubState.vouchers || []).find((x) => x.id === id);
+    if (v && v.status !== r.status) { v.status = r.status; v.redeemedAt = r.redeemedAt; upsertVoucher(v); }
+    if (r.status !== 'Pending') {
+      hubStopPolling();
+      if (r.status === 'Redeemed') toast('Voucher redeemed. Enjoy your meal.', 'success');
+    }
+  }, 4000);
+}
+
+/* =============================================================================
+   Tickets — Media Tribune and Pitch Photo Positions, via the MEO Desk Portal
+   ========================================================================== */
+
+const ZONE_NAME = { MT: 'Media Tribune', PPP: 'Pitch photo positions' };
+
+async function loadHubTickets() {
+  try {
+    hubState.tickets = await API.cget('/me/tickets');
+  } catch (e) {
+    if (e && e.status === 401) { hubErr(e); return; }
+    hubState.tickets = { connected: false, matches: [] };
+  }
+  renderHubTickets();
+}
+
+function requestBadge(r, t) {
+  if (t) {
+    return t.status === 'Collected'
+      ? `<span class="badge badge-gray">${ICONS.check}Collected</span>`
+      : `<span class="badge badge-green"><span class="dot"></span>Collect at the Media Desk</span>`;
+  }
+  const map = {
+    Pending: ['badge-amber', 'Waiting for AFC'],
+    Waitlisted: ['badge-amber', 'On the waiting list'],
+    Approved: ['badge-green', 'Approved'],
+    Declined: ['badge-red', 'Declined'],
+  };
+  const [cls, label] = map[r.status] || ['badge-gray', r.status];
+  return `<span class="badge ${cls}">${label === 'Approved' ? ICONS.check : '<span class="dot"></span>'}${esc(label)}</span>`;
+}
+
+function renderHubTickets() {
+  const el = hubBody();
+  if (!el) return;
+  const T = hubState.tickets || {};
+  if (hubState.pick) { renderSeatPicker(); return; }
+
+  if (!T.connected) { el.innerHTML = emptyHtml('Match tickets are not available right now. Please try again later, or ask at the Media Desk.'); return; }
+  if (!T.enabled) { el.innerHTML = emptyHtml('Match ticket requests have not opened yet. They will appear here when the Media Desk opens them.'); return; }
+  if (!T.zone) {
+    el.innerHTML = emptyHtml(`Media Tribune seats are for PRE, NRH and DIG accreditations, and pitch photo positions for PHO. Your category (${T.role || 'none'}) does not include either.`);
+    return;
+  }
+
+  const mine = T.matches.filter((m) => m.ticket || m.request);
+  const rest = T.matches.filter((m) => !m.ticket && !m.request);
+  let html = '';
+
+  if (mine.length) {
+    html += `<h2 class="hub-h">${tHtml('tickets.mine')}</h2><div class="stubs">${mine.map(ticketStubHtml).join('')}</div>`;
+  }
+
+  html += `<h2 class="hub-h">${tHtml('tickets.matches')}</h2>
+    <p class="hub-lede">${esc(ZONE_NAME[T.zone])}: choose a seat and send a request. AFC reviews every request and the Media Desk hands over the printed ticket.</p>`;
+  html += rest.length
+    ? `<ul class="rows">${rest.map(matchRowHtml).join('')}</ul>`
+    : emptyHtml('No other matches are listed yet.');
+  el.innerHTML = html;
+
+  el.querySelectorAll('[data-pick]').forEach((b) => b.addEventListener('click', () => openSeatPicker(b.dataset.pick)));
+  el.querySelectorAll('[data-withdraw]').forEach((b) => b.addEventListener('click', () => withdrawTicketRequest(b.dataset.withdraw)));
+}
+
+function ticketStubHtml(m) {
+  const t = m.ticket;
+  const r = m.request || {};
+  const seat = t ? t.seatCode : (r.assignedSeat || r.seatCode || '');
+  const seatIsFinal = !!(t || r.assignedSeat);
+  let note = '';
+  if (t && t.status !== 'Collected') note = 'Bring your accreditation to the Media Desk at the MMC (day before the match) or the stadium (matchday) to collect the printed ticket.';
+  else if (r.status === 'Pending' || r.status === 'Waitlisted') note = seat ? `You asked for ${seatLabel(seat)}. AFC may assign a different seat.` : 'You asked for any free seat.';
+  else if (r.status === 'Declined') note = r.declineReason ? `Reason: ${r.declineReason}. The Media Desk can help on matchday.` : 'The Media Desk can help on matchday.';
+  const canWithdraw = !t && (r.status === 'Pending' || r.status === 'Waitlisted');
+  return `<article class="stub stub-seat ${seatIsFinal ? 'is-final' : ''}">
+    <header class="stub-head">
+      <div>
+        <div class="stub-kicker">${esc(ZONE_NAME[(t && t.zone) || r.zone] || '')} · ${esc(m.venueCode)}</div>
+        <div class="stub-title">${esc(teamsOf(m))}</div>
+        <div class="stub-when">${esc(matchWhen(m.kickoffAt || m.date))}</div>
+      </div>
+      ${requestBadge(r, t)}
+    </header>
+    <div class="stub-perf" aria-hidden="true"></div>
+    <div class="stub-seatline">
+      <div class="stub-seat-code ${seatIsFinal ? '' : 'is-wish'}" aria-label="${esc(seat ? seatLabel(seat) : 'Any seat')}">${seat ? seatShort(seat) : 'Any'}</div>
+      <div class="stub-seat-note">${seat ? `<strong>${esc(seatLabel(seat))}</strong>` : ''}<span>${esc(note)}</span></div>
+    </div>
+    ${canWithdraw ? `<footer class="stub-actions"><button type="button" class="btn btn-ghost btn-sm" data-withdraw="${esc(m.id)}">${ICONS.close}<span>Withdraw request</span></button></footer>` : ''}
+  </article>`;
+}
+
+function matchRowHtml(m) {
+  let state;
+  if (m.requestsOpen) {
+    state = `<span class="row-meta">Requests close ${esc(matchWhen(m.closesAt))}</span>
+      <span class="row-action"><button type="button" class="btn btn-primary btn-sm" data-pick="${esc(m.id)}">${ICONS.ticket}<span>Choose a seat</span></button></span>`;
+  } else if (m.closedForRole) {
+    state = `<span class="row-meta">${esc(hubState.tickets.role)} tickets are closed for this match.</span>`;
+  } else if (!m.zoneOn) {
+    state = `<span class="row-meta">Requests are not open yet.</span>`;
+  } else {
+    state = `<span class="row-meta">Requests have closed. The Media Desk hands out any free seats first come, first served.</span>`;
+  }
+  const day = matchWhen(m.kickoffAt || m.date, false).split(' ');
+  return `<li class="row row-top">
+    <span class="row-date"><b>${esc(day[1] || '')}</b><small>${esc(day[2] || '')}</small></span>
+    <span class="row-main">
+      <span class="row-title">${esc(teamsOf(m))}</span>
+      <span class="row-sub">${esc(m.venueName.replace(/^\[[A-Z0-9]+\]\s*/, ''))}${m.kickoffTime ? ` · ${esc(m.kickoffTime)}` : ''}</span>
+      ${state}
+    </span>
+  </li>`;
+}
+
+async function withdrawTicketRequest(matchId) {
+  if (!confirm('Withdraw your ticket request for this match?')) return;
+  try {
+    await API.cdel('/me/tickets/' + encodeURIComponent(matchId) + '/request');
+    toast('Request withdrawn.', 'success');
+    await loadHubTickets();
+  } catch (e) { hubErr(e); await loadHubTickets(); }
+}
+
+/* ---- the seat picker --------------------------------------------------------- */
+
+async function openSeatPicker(matchId) {
+  hubState.pick = { matchId, desk: null, seat: '', view: 'map', zoom: 1 };
+  const el = hubBody();
+  el.innerHTML = loadingHtml();
+  scrollViewTop();
+  try {
+    hubState.seats[matchId] = await API.cget('/me/tickets/' + encodeURIComponent(matchId) + '/seats');
+  } catch (e) {
+    hubState.pick = null;
+    hubErr(e);
+    renderHubTickets();
+    return;
+  }
+  const s = hubState.seats[matchId];
+  if (!s.map) hubState.pick.view = 'list';
+  renderSeatPicker();
+}
+
+function closeSeatPicker() {
+  hubState.pick = null;
+  renderHubTickets();
+}
+
+function renderSeatPicker() {
+  const el = hubBody();
+  const P = hubState.pick;
+  const S = hubState.seats[P.matchId];
+  const m = (hubState.tickets.matches || []).find((x) => x.id === P.matchId) || { id: P.matchId, teams: [] };
+  if (!S) { el.innerHTML = loadingHtml(); return; }
+
+  let body = '';
+  if (S.zone === 'MT') {
+    const toggle = S.map ? `<div class="mini-seg" role="tablist">
+      <button type="button" data-view="map" class="${P.view === 'map' ? 'on' : ''}" role="tab" aria-selected="${P.view === 'map'}">Stadium map</button>
+      <button type="button" data-view="list" class="${P.view === 'list' ? 'on' : ''}" role="tab" aria-selected="${P.view === 'list'}">Desk list</button>
+    </div>` : '';
+    body = toggle + (P.view === 'map' && S.map ? tribuneMapHtml(S) : deskListHtml(S));
+  } else {
+    body = pitchHtml(S);
+  }
+
+  el.innerHTML = `
+    <button type="button" class="back-link" id="pick-back">${ICONS.back}<span>All matches</span></button>
+    <header class="pick-head">
+      <div class="stub-kicker">${esc(S.zoneName)} · ${esc(S.venueName.replace(/^\[[A-Z0-9]+\]\s*/, ''))}</div>
+      <h2 class="pick-title">${esc(teamsOf(m))}</h2>
+      <div class="stub-when">${esc(matchWhen(m.kickoffAt || m.date))}${m.closesAt ? ` · requests close ${esc(matchWhen(m.closesAt))}` : ''}</div>
+    </header>
+    <ul class="legend" aria-label="Key">
+      <li><i class="sw sw-free"></i>Free</li><li><i class="sw sw-taken"></i>Taken</li>
+      <li><i class="sw sw-off"></i>Not issued</li><li><i class="sw sw-on"></i>Your choice</li>
+    </ul>
+    <p class="fine">${S.freeCount} free ${S.zone === 'MT' ? 'seats' : 'positions'}. Your choice is a preference: AFC confirms the final seat.</p>
+    <div id="pick-body">${body}</div>
+    <div class="pick-bar" id="pick-bar">${pickBarHtml(S)}</div>`;
+
+  document.getElementById('pick-back').addEventListener('click', closeSeatPicker);
+  el.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => { P.view = b.dataset.view; P.desk = null; renderSeatPicker(); }));
+  wireSeatPicker(S);
+}
+
+/* MT: the stadium drawing. Desks are the tap targets (a seat is too small to
+   hit on a phone); the chosen desk's seats then open as big buttons below. */
+function tribuneMapHtml(S) {
+  const P = hubState.pick;
+  const M = S.map;
+  const deskState = (d) => {
+    if (d.seats.some((s) => s.state === 'free')) return 'free';
+    if (d.seats.some((s) => s.state === 'taken')) return 'taken';
+    return 'off';
+  };
+  const desks = M.desks.map((d) => {
+    const st = deskState(d);
+    const chosen = P.desk === d.n;
+    const free = d.seats.filter((s) => s.state === 'free').length;
+    const seats = d.seats.map((s) => `<rect class="tm-seat st-${s.state}${P.seat === `${S.venueCode}-${s.local}` ? ' st-on' : ''}"
+        x="${s.cx - s.w / 2}" y="${s.cy - s.h / 2}" width="${s.w}" height="${s.h}" rx="2"
+        transform="rotate(${s.rot} ${s.cx} ${s.cy})"/>`).join('');
+    return `<g class="tm-desk st-${st}${chosen ? ' chosen' : ''}" ${st === 'free' ? `data-desk="${d.n}" tabindex="0" role="button"` : 'aria-hidden="true"'}
+        aria-label="Desk ${d.n}, ${free} free seat${free === 1 ? '' : 's'}">
+      <g transform="translate(${d.cx} ${d.cy}) rotate(${d.rot})">
+        <rect class="tm-desk-box" x="${-d.w / 2}" y="${-d.h / 2}" width="${d.w}" height="${d.h}" rx="4"/>
+        <text class="tm-desk-n" text-anchor="middle" dominant-baseline="central">${d.n}</text>
+      </g>${seats}</g>`;
+  }).join('');
+  const zoom = P.zoom || 1;
+  return `<div class="tm-tools">
+      <button type="button" class="btn btn-ghost btn-sm" data-zoom="-1" aria-label="Zoom out">−</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-zoom="1" aria-label="Zoom in">+</button>
+      <span class="fine">Tap a yellow desk, then pick its seat.</span>
+    </div>
+    <div class="tm-scroll" id="tm-scroll">
+      <svg class="tm" viewBox="0 0 ${M.width} ${M.height}" style="width:${Math.round(220 * zoom)}%" role="group" aria-label="Media Tribune map">
+        <rect x="0" y="0" width="${M.width}" height="22" class="tm-pitch"/>
+        <text x="${M.width / 2}" y="16" text-anchor="middle" class="tm-pitch-t">FIELD OF PLAY</text>
+        ${M.backdrop ? `<path d="${esc(M.backdrop)}" class="tm-backdrop"/>` : ''}
+        ${desks}
+      </svg>
+    </div>`;
+}
+
+function deskListHtml(S) {
+  const P = hubState.pick;
+  const desks = S.map
+    ? S.map.desks.map((d) => ({ n: d.n, seats: d.seats }))
+    : (S.grid || []);
+  const open = desks.filter((d) => d.seats.some((s) => s.state === 'free')).sort((a, b) => a.n - b.n);
+  if (!open.length) return emptyHtml('Every desk seat is taken for this match. Send the request without a seat to join the queue.');
+  return `<ul class="desk-list">${open.map((d) => `<li>
+      <span class="desk-n">Desk ${d.n}</span>
+      <span class="desk-seats">${d.seats.map((s) => seatButtonHtml(S, s.local, s.letter, s.state)).join('')}</span>
+    </li>`).join('')}</ul>`;
+}
+
+function seatButtonHtml(S, local, label, st) {
+  const code = `${S.venueCode}-${local}`;
+  const on = hubState.pick.seat === code;
+  if (st !== 'free') return `<span class="seat st-${st}" aria-label="${esc(seatLabel(code))}: ${st === 'taken' ? 'taken' : 'not issued'}">${esc(label)}</span>`;
+  return `<button type="button" class="seat st-free${on ? ' st-on' : ''}" data-seat="${esc(code)}" aria-pressed="${on}" aria-label="${esc(seatLabel(code))}">${esc(label)}</button>`;
+}
+
+const PITCH_SIDE_LABEL = {
+  'left-lower': 'Left end, lower', 'left-upper': 'Left end, upper', 'top-left': 'Far side, left', 'top-right': 'Far side, right',
+  'right-upper': 'Right end, upper', 'right-lower': 'Right end, lower', 'bottom-left': 'Main stand, left', 'bottom-right': 'Main stand, right',
+  left: 'Left end', right: 'Right end', top: 'Far side', bottom: 'Main stand',
+};
+
+function pitchHtml(S) {
+  let html = (S.pitch || []).map((g) => `<section class="pitch-side">
+    <h3>${esc(PITCH_SIDE_LABEL[g.side] || String(g.side).replace(/-/g, ' '))}</h3>
+    <div class="seat-grid">${g.positions.map((p) => seatButtonHtml(S, p.local, String(p.n), p.state)).join('')}</div>
+  </section>`).join('');
+  if (S.tribunePhoto && S.tribunePhoto.length) {
+    html += `<section class="pitch-side"><h3>Photo seats on the tribune</h3>
+      <div class="seat-grid">${S.tribunePhoto.map((p) => seatButtonHtml(S, p.local, p.label, p.state)).join('')}</div></section>`;
+  }
+  return html || emptyHtml('No photo positions are listed for this match.');
+}
+
+function pickBarHtml(S) {
+  const P = hubState.pick;
+  let chooser = '';
+  if (S.zone === 'MT' && P.view === 'map' && P.desk != null && S.map) {
+    const d = S.map.desks.find((x) => x.n === P.desk);
+    if (d) chooser = `<div class="pick-desk"><span>Desk ${d.n}</span>${d.seats.map((s) => seatButtonHtml(S, s.local, s.letter, s.state)).join('')}</div>`;
+  }
+  return `${chooser}
+    <div class="pick-choice">
+      <div class="pick-choice-v">${P.seat ? `<strong>${esc(seatLabel(P.seat))}</strong>` : '<strong>Any free seat</strong>'}
+        <small>${P.seat ? '<button type="button" class="link-btn" id="pick-clear">Clear</button>' : 'or choose one above'}</small></div>
+      <button type="button" class="btn btn-primary" id="pick-send">${ICONS.check}<span>${tHtml('tickets.request')}</span></button>
+    </div>
+    <details class="pick-note" id="pick-note"${P.noteOpen ? " open" : ""}><summary>Add a note for AFC <small>(optional)</small></summary>
+      <textarea class="textarea" id="pick-notes" maxlength="500" rows="2" aria-label="Note for AFC" placeholder="e.g. covering both teams, need a power socket"></textarea></details>`;
+}
+
+function wireSeatPicker(S) {
+  const P = hubState.pick;
+  const body = document.getElementById('pick-body');
+  const repaintBar = () => {
+    const notes = (document.getElementById('pick-notes') || {}).value || '';
+    document.getElementById('pick-bar').innerHTML = pickBarHtml(S);
+    document.getElementById('pick-notes').value = notes;
+    wirePickBar(S);
+  };
+  const chooseDesk = (n) => {
+    P.desk = n;
+    body.querySelectorAll('.tm-desk').forEach((g) => g.classList.toggle('chosen', Number(g.dataset.desk) === n));
+    repaintBar();
+    document.getElementById('pick-bar').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  };
+  body.addEventListener('click', (e) => {
+    const seat = e.target.closest('[data-seat]');
+    if (seat) { P.seat = P.seat === seat.dataset.seat ? '' : seat.dataset.seat; renderSeatPickerKeepScroll(); return; }
+    const desk = e.target.closest('[data-desk]');
+    if (desk) chooseDesk(Number(desk.dataset.desk));
+    const z = e.target.closest('[data-zoom]');
+    if (z) { P.zoom = Math.min(3, Math.max(0.6, (P.zoom || 1) + Number(z.dataset.zoom) * 0.4)); renderSeatPickerKeepScroll(); }
+  });
+  body.addEventListener('keydown', (e) => {
+    const desk = e.target.closest('[data-desk]');
+    if (desk && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); chooseDesk(Number(desk.dataset.desk)); }
+  });
+  wirePickBar(S);
+}
+
+function wirePickBar(S) {
+  const P = hubState.pick;
+  const bar = document.getElementById('pick-bar');
+  bar.querySelectorAll('[data-seat]').forEach((b) => b.addEventListener('click', () => {
+    P.seat = P.seat === b.dataset.seat ? '' : b.dataset.seat;
+    renderSeatPickerKeepScroll();
+  }));
+  const clear = document.getElementById('pick-clear');
+  if (clear) clear.addEventListener('click', () => { P.seat = ''; renderSeatPickerKeepScroll(); });
+  document.getElementById('pick-send').addEventListener('click', () => sendTicketRequest(S));
+  const note = document.getElementById('pick-note');
+  note.addEventListener('toggle', () => { P.noteOpen = note.open; });
+}
+
+/** Repaint after a choice without losing the map's scroll position. */
+function renderSeatPickerKeepScroll() {
+  const sc = document.getElementById('tm-scroll');
+  const pos = sc ? [sc.scrollLeft, sc.scrollTop] : null;
+  const notes = (document.getElementById('pick-notes') || {}).value || '';
+  const y = window.scrollY;
+  renderSeatPicker();
+  const sc2 = document.getElementById('tm-scroll');
+  if (sc2 && pos) { sc2.scrollLeft = pos[0]; sc2.scrollTop = pos[1]; }
+  const n = document.getElementById('pick-notes');
+  if (n) n.value = notes;
+  window.scrollTo(0, y);
+}
+
+async function sendTicketRequest(S) {
+  const P = hubState.pick;
+  const btn = document.getElementById('pick-send');
+  const notes = (document.getElementById('pick-notes').value || '').trim();
+  btn.disabled = true;
+  try {
+    await API.cpost('/me/tickets/' + encodeURIComponent(P.matchId) + '/request', { seatCode: P.seat, notes });
+    toast('Request sent to AFC. You will see the decision here.', 'success');
+    hubState.pick = null;
+    delete hubState.seats[S.matchId];
+    await loadHubTickets();
+    scrollViewTop(true);
+  } catch (e) {
+    btn.disabled = false;
+    if (e && e.code === 'SEAT_TAKEN') {
+      // Someone got there first: reload the map so it shows the truth.
+      toast(e.message, 'error');
+      try { hubState.seats[P.matchId] = await API.cget('/me/tickets/' + encodeURIComponent(P.matchId) + '/seats'); } catch (x) { /* keep */ }
+      P.seat = '';
+      renderSeatPickerKeepScroll();
+      return;
+    }
+    hubErr(e);
+    if (e && ['ALREADY_REQUESTED', 'ALREADY_HOLDS_TICKET', 'REQUESTS_CLOSED', 'CATEGORY_CLOSED'].includes(e.code)) {
+      hubState.pick = null;
+      await loadHubTickets();
+    }
+  }
+}
+
+/* =============================================================================
+   Parking permits (VAPPs) — the Hub's own matches and zone quotas
+   ========================================================================== */
+
+const VAPP_BADGE = { PENDING: ['badge-amber', 'Waiting for review'], APPROVED: ['badge-green', 'Approved'], REJECTED: ['badge-red', 'Declined'], CANCELLED: ['badge-gray', 'Withdrawn'] };
+
+async function loadHubParking() {
+  try {
+    const [matches, vapps] = await Promise.all([API.cget('/matches'), API.cget('/vapps')]);
+    hubState.hubMatches = matches.matches || [];
+    hubState.vapps = vapps.vapps || [];
+  } catch (e) { hubErr(e); if (hubBody()) hubBody().innerHTML = ''; return; }
+  renderHubParking();
+}
+
+function hubMatchTitle(m) {
+  if (m.homeTeam && m.awayTeam) return `${m.homeTeam} v ${m.awayTeam}`;
+  return m.matchCode || 'Match';
+}
+
+function renderHubParking() {
+  const el = hubBody();
+  if (!el) return;
+  const live = hubState.vapps.filter((v) => v.status === 'PENDING' || v.status === 'APPROVED');
+  let html = '';
+  if (live.length) {
+    html += `<h2 class="hub-h">${tHtml('me.vapps')}</h2><ul class="rows">${live.map(vappRowHtml).join('')}</ul>`;
+  }
+  html += `<h2 class="hub-h">Request a permit</h2>`;
+  const withPermit = new Set(live.map((v) => v.matchId));
+  const open = hubState.hubMatches.filter((m) => !withPermit.has(m.id));
+  html += open.length
+    ? `<ul class="rows">${open.map((m) => `<li class="row row-wrap">
+        <span class="row-main">
+          <span class="row-title">${esc(hubMatchTitle(m))}</span>
+          <span class="row-sub">${esc(m.kickoffAt ? matchWhen(m.kickoffAt) : m.matchDate || '')}</span>
+        </span>
+        <button type="button" class="btn btn-ghost btn-sm" data-vapp-for="${esc(m.id)}">${ICONS.map}<span>Request permit</span></button>
+        <div class="row-full" id="hub-vapp-${esc(m.id)}"></div>
+      </li>`).join('')}</ul>`
+    : emptyHtml('No matches are open for parking permits yet.');
+  el.innerHTML = html;
+  el.querySelectorAll('[data-cancel-vapp]').forEach((b) => b.addEventListener('click', () => cancelVapp(b.dataset.cancelVapp)));
+  el.querySelectorAll('[data-vapp-for]').forEach((b) => b.addEventListener('click', () => openVappForm(b.dataset.vappFor)));
+}
+
+function vappRowHtml(v) {
+  const [cls, label] = VAPP_BADGE[v.status] || ['badge-gray', v.status];
+  const match = hubState.hubMatches.find((m) => m.id === v.matchId);
+  return `<li class="row row-wrap">
+    <span class="row-icon">${ICONS.map}</span>
+    <span class="row-main">
+      <span class="row-title">Zone ${esc(v.parkingZoneCode)} · ${esc(match ? hubMatchTitle(match) : v.matchId)}</span>
+      <span class="row-sub">${v.vehiclePlate ? `${esc(v.vehiclePlate)} · ` : ''}<span class="mono">${esc(v.id)}</span>${v.decisionNote ? ` · ${esc(v.decisionNote)}` : ''}</span>
+    </span>
+    <span class="badge ${cls}">${esc(label)}</span>
+    ${v.status === 'PENDING' ? `<div class="row-full"><button type="button" class="btn btn-ghost btn-sm" data-cancel-vapp="${esc(v.id)}">${ICONS.close}<span>Withdraw</span></button></div>` : ''}
+  </li>`;
+}
+
+function openVappForm(matchId) {
+  const host = document.getElementById('hub-vapp-' + matchId);
+  if (!host) return;
+  if (host.innerHTML) { host.innerHTML = ''; return; }
+  host.innerHTML = `<div class="panel">
+    <div class="row2">
+      <div class="field"><label for="vapp-zone-${esc(matchId)}">Parking zone</label>
+        <input class="input mono" id="vapp-zone-${esc(matchId)}" placeholder="e.g. P1"></div>
+      <div class="field"><label for="vapp-plate-${esc(matchId)}">Vehicle plate <span class="hint">(optional)</span></label>
+        <input class="input" id="vapp-plate-${esc(matchId)}" placeholder="Plate number"></div>
+    </div>
+    <div class="field"><label for="vapp-note-${esc(matchId)}">Notes <span class="hint">(optional)</span></label>
+      <textarea class="textarea" id="vapp-note-${esc(matchId)}" placeholder="Anything the parking team should know"></textarea></div>
+    <div class="editor-actions">
+      <button type="button" class="btn btn-ghost btn-sm" data-vapp-cancel>Cancel</button>
+      <button type="button" class="btn btn-primary btn-sm" data-vapp-send>${ICONS.check}<span>Request permit</span></button>
+    </div>
+  </div>`;
+  host.querySelector('[data-vapp-cancel]').addEventListener('click', () => { host.innerHTML = ''; });
+  host.querySelector('[data-vapp-send]').addEventListener('click', () => submitVapp(matchId, host));
+  document.getElementById('vapp-zone-' + matchId).focus();
+}
+
+async function submitVapp(matchId, host) {
+  const btn = host.querySelector('[data-vapp-send]');
+  const parkingZoneCode = (document.getElementById('vapp-zone-' + matchId).value || '').trim();
+  const vehiclePlate = (document.getElementById('vapp-plate-' + matchId).value || '').trim();
+  const notes = (document.getElementById('vapp-note-' + matchId).value || '').trim();
+  if (!parkingZoneCode) { toast('Enter a parking zone.', 'error'); return; }
+  if (btn) btn.disabled = true;
+  try {
+    await API.cpost('/vapps', { matchId, parkingZoneCode, vehiclePlate, notes });
+    toast('Permit requested. The parking team will review it.', 'success');
+    await loadHubParking();
+  } catch (e) {
+    if (btn) btn.disabled = false;
+    hubErr(e);
+  }
+}
+
+async function cancelVapp(id) {
+  if (!confirm('Withdraw this parking permit request?')) return;
+  try {
+    await API.cdel('/vapps/' + encodeURIComponent(id));
+    toast('Request withdrawn.', 'success');
+    await loadHubParking();
+  } catch (e) { hubErr(e); }
+}
+
+/* =============================================================================
    Profile + correction requests
    ========================================================================== */
 
+// The fields a client may ask to have corrected, in the order they are shown.
+// `photoOnly` fields are not rendered at all for a non-photographer.
+const CORRECTABLE_FIELDS = [
+  { field: 'full_name', label: 'Full name', value: (p) => p.fullName || '' },
+  { field: 'organization', label: 'Organisation', value: (p) => p.organization || '' },
+  { field: 'category', label: 'Category', value: (p) => p.category || '' },
+  { field: 'locker_code', label: 'Locker', value: (p) => (p.locker && p.locker.code) || '' },
+  {
+    field: 'gift_collected',
+    label: 'Welcome gift',
+    value: (p) => (p.giftCollected ? 'Collected' : 'Not collected yet'),
+    choices: [{ v: 'true', label: 'I collected it' }, { v: 'false', label: 'I have not collected it' }],
+  },
+  { field: 'photo_bib_number', label: 'Photo bib', value: (p) => p.photoBibNumber || 'Not issued yet', photoOnly: true, mono: true },
+];
+
+const CORRECTION_BADGE = { PENDING: ['badge-amber', 'Waiting for the desk'], APPROVED: ['badge-green', 'Corrected'], REJECTED: ['badge-red', 'Not changed'] };
+
+function correctableFor(profile) {
+  const photo = canViewPhotoBib(profile);
+  return CORRECTABLE_FIELDS.filter((f) => !f.photoOnly || photo);
+}
+
+function pendingFor(field) {
+  return (hubState.corrections || []).find((c) => c.fieldName === field && c.status === 'PENDING') || null;
+}
+
 async function loadHubProfile() {
   try {
-    const [prof, corr] = await Promise.all([
-      API.cget('/me/profile'),
-      API.cget('/me/profile/corrections'),
-    ]);
+    const [prof, corr] = await Promise.all([API.cget('/me/profile'), API.cget('/me/profile/corrections')]);
     hubState.profile = prof.profile;
     hubState.corrections = corr.corrections || [];
     ClientAuth.setProfile(prof.profile);
@@ -249,71 +1035,49 @@ function renderHubProfile() {
   const p = hubState.profile;
   if (!p) { el.innerHTML = emptyHtml('Your accreditation record could not be loaded.'); return; }
 
-  const photo = canViewPhotoBib(p);
-  const rows = [
-    { label: 'Accreditation', value: p.accreditationNumber, mono: true },
-    { label: 'Email', value: p.email },
-    { label: 'Full name', value: p.fullName },
-    { label: 'Organisation', value: p.organization },
-    { label: 'Category', value: p.category },
-    { label: 'Priority tier', value: p.priorityTier == null ? '' : `Tier ${p.priorityTier}` },
-    { label: 'Locker', value: p.locker ? p.locker.code : '' },
-    { label: 'Welcome gift', value: p.giftCollected ? 'Collected' : 'Not collected yet' },
-  ];
-  // Only a photographer has a bib, so only a photographer is shown the field.
-  // For anyone else the server sends null and this row does not exist.
-  if (photo) rows.push({ label: 'Photo bib', value: p.photoBibNumber || 'Not issued yet', mono: true });
+  let html = `<h2 class="hub-h">Your record</h2>
+    <p class="hub-lede">If something here is wrong, ask the Media Welcome desk to correct it. One open request per field.</p>
+    <ul class="rows facts">
+      <li class="row"><span class="row-main"><span class="row-k">Email</span><span class="row-title">${esc(p.email || '—')}</span></span></li>
+      <li class="row"><span class="row-main"><span class="row-k">Priority tier</span><span class="row-title">${esc(p.priorityTier == null ? '—' : `Tier ${p.priorityTier}`)}</span></span></li>
+      ${correctableFor(p).map((f) => factRowHtml(f, p)).join('')}
+    </ul>
+    <div id="hub-fix-form"></div>`;
 
-  let html = `<div class="card card-gold card-pad hub-profile">
-    ${photo ? `<div class="hub-photo-chip">${ICONS.camera}<span>Photographer</span></div>` : ''}
-    <dl class="kv">
-      ${rows.map((r) => `<div class="kv-row">
-        <dt>${esc(r.label)}</dt>
-        <dd class="${r.mono ? 'mono' : ''}">${esc(r.value || '—')}</dd>
-      </div>`).join('')}
-    </dl>
-  </div>`;
-
-  html += `<div class="section-label">${tHtml('me.corrections')}</div>`;
-  html += `<div class="card card-pad hub-fix">
-    <p class="note">${ICONS.info}<span>Something wrong above? Ask the Media Welcome desk to correct it
-      without queueing. One open request per field.</span></p>
-    <div class="hub-fix-list">
-      ${correctableFor(p).map((f) => hubFixRow(f, p)).join('')}
-    </div>
-    <div id="hub-fix-form"></div>
-  </div>`;
-
-  html += hubCorrectionsListHtml();
+  const list = hubState.corrections || [];
+  if (list.length) {
+    html += `<h2 class="hub-h">${tHtml('me.corrections')}</h2><ul class="rows">${list.map((c) => {
+      const [cls, label] = CORRECTION_BADGE[c.status] || ['badge-gray', c.status];
+      return `<li class="row">
+        <span class="row-main">
+          <span class="row-title">${esc(fieldLabel(c.fieldName))}</span>
+          <span class="row-sub"><s>${esc(c.currentValue || '—')}</s> ${ICONS.arrow} <strong>${esc(c.requestedValue || '—')}</strong></span>
+          <span class="row-meta">${esc(relTime(c.createdAt))}${c.reviewNote ? ` · ${esc(c.reviewNote)}` : ''}</span>
+        </span>
+        <span class="badge ${cls}">${esc(label)}</span>
+      </li>`;
+    }).join('')}</ul>`;
+  }
   el.innerHTML = html;
-
-  el.querySelectorAll('[data-fix]').forEach((b) =>
-    b.addEventListener('click', () => openCorrectionForm(b.dataset.fix)));
+  el.querySelectorAll('[data-fix]').forEach((b) => b.addEventListener('click', () => openCorrectionForm(b.dataset.fix)));
   if (hubState.openForm) renderCorrectionForm(hubState.openForm);
 }
 
-function hubFixRow(f, profile) {
+function factRowHtml(f, p) {
   const pending = pendingFor(f.field);
-  const current = f.value(profile);
-  return `<div class="hub-fix-row">
-    <div class="hub-fix-main">
-      <div class="hub-fix-label">${esc(f.label)}</div>
-      <div class="hub-fix-value">${esc(current || '—')}</div>
-    </div>
+  return `<li class="row">
+    <span class="row-main"><span class="row-k">${esc(f.label)}</span>
+      <span class="row-title ${f.mono ? 'mono' : ''}">${esc(f.value(p) || '—')}</span></span>
     ${pending
-      ? `<span class="badge badge-amber" title="Submitted ${esc(fmtDateTime(pending.createdAt))}">
-           <span class="dot"></span>Pending review</span>`
-      : `<button class="btn btn-ghost btn-sm" data-fix="${esc(f.field)}">${ICONS.edit}<span>Correct</span></button>`}
-  </div>`;
+      ? `<span class="badge badge-amber" title="Sent ${esc(fmtDateTime(pending.createdAt))}"><span class="dot"></span>Correction pending</span>`
+      : `<button type="button" class="btn btn-ghost btn-sm" data-fix="${esc(f.field)}" aria-label="Correct ${esc(f.label)}">${ICONS.edit}<span>Correct</span></button>`}
+  </li>`;
 }
 
 function openCorrectionForm(field) {
   // Guard the click as well as the render: a stale button from before another
   // device filed a request would otherwise reach the server and 409.
-  if (pendingFor(field)) {
-    toast('There is already a request open for that field.', 'error');
-    return;
-  }
+  if (pendingFor(field)) { toast('There is already a request open for that field.', 'error'); return; }
   hubState.openForm = field;
   renderCorrectionForm(field);
 }
@@ -324,29 +1088,22 @@ function renderCorrectionForm(field) {
   const p = hubState.profile || {};
   const f = correctableFor(p).find((x) => x.field === field);
   if (!f) { host.innerHTML = ''; hubState.openForm = null; return; }
-
   const input = f.choices
-    ? `<select class="select" id="fix-value">${f.choices.map((c) =>
-        `<option value="${esc(c.v)}">${esc(c.label)}</option>`).join('')}</select>`
-    : `<input class="input" id="fix-value" value="" placeholder="${esc(f.label)} — as it should read">`;
-
-  host.innerHTML = `<div class="editor hub-fix-editor">
-    <div class="hub-fix-editor-h">${ICONS.edit}<strong>${tText('me.requestFix')}</strong> · ${esc(f.label)}</div>
-    <div class="field"><label>Currently</label>
-      <input class="input" value="${esc(f.value(p) || '—')}" disabled></div>
+    ? `<select class="select" id="fix-value">${f.choices.map((c) => `<option value="${esc(c.v)}">${esc(c.label)}</option>`).join('')}</select>`
+    : `<input class="input" id="fix-value" value="" placeholder="As it should read">`;
+  host.innerHTML = `<div class="panel">
+    <h3 class="panel-h">${tHtml('me.requestFix')}: ${esc(f.label)}</h3>
+    <div class="field"><span class="label">Now</span><div class="field-static">${esc(f.value(p) || '—')}</div></div>
     <div class="field"><label for="fix-value">Should be</label>${input}</div>
-    <div class="field"><label for="fix-reason">Reason <span class="hint">— optional, helps the desk decide</span></label>
-      <textarea class="textarea" id="fix-reason" placeholder="e.g. my agency name changed"></textarea></div>
+    <div class="field"><label for="fix-reason">Reason <span class="hint">(optional, helps the desk decide)</span></label>
+      <textarea class="textarea" id="fix-reason" placeholder="e.g. my agency changed its name"></textarea></div>
     <div class="editor-actions">
-      <button class="btn btn-ghost btn-sm" id="fix-cancel">Cancel</button>
-      <button class="btn btn-primary btn-sm" id="fix-send">${ICONS.check}<span>Send request</span></button>
+      <button type="button" class="btn btn-ghost btn-sm" id="fix-cancel">Cancel</button>
+      <button type="button" class="btn btn-primary btn-sm" id="fix-send">${ICONS.check}<span>Send request</span></button>
     </div>
   </div>`;
   host.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  document.getElementById('fix-cancel').addEventListener('click', () => {
-    hubState.openForm = null;
-    host.innerHTML = '';
-  });
+  document.getElementById('fix-cancel').addEventListener('click', () => { hubState.openForm = null; host.innerHTML = ''; });
   document.getElementById('fix-send').addEventListener('click', () => submitCorrection(field));
   const v = document.getElementById('fix-value');
   if (v && v.focus) v.focus();
@@ -356,7 +1113,7 @@ async function submitCorrection(field) {
   const btn = document.getElementById('fix-send');
   const requestedValue = (document.getElementById('fix-value').value || '').trim();
   const reason = (document.getElementById('fix-reason').value || '').trim();
-  if (!requestedValue) { toast('Please enter the corrected value.', 'error'); return; }
+  if (!requestedValue) { toast('Enter the corrected value.', 'error'); return; }
   if (btn) btn.disabled = true;
   try {
     await API.cpost('/me/profile/corrections', { fieldName: field, requestedValue, reason });
@@ -365,8 +1122,6 @@ async function submitCorrection(field) {
     await loadHubProfile();
   } catch (e) {
     if (btn) btn.disabled = false;
-    // Another device got there first; reloading shows the request that
-    // already exists instead of letting them try again.
     if (e && e.code === 'CORRECTION_ALREADY_PENDING') {
       toast('A request for that field is already open.', 'error');
       hubState.openForm = null;
@@ -377,301 +1132,7 @@ async function submitCorrection(field) {
   }
 }
 
-function hubCorrectionsListHtml() {
-  const list = hubState.corrections || [];
-  if (!list.length) return '';
-  return `<div class="card hub-list">
-    ${list.map((c) => {
-      const badge = CORRECTION_BADGE[c.status] || 'badge-gray';
-      return `<div class="hub-row">
-        <div class="hub-row-main">
-          <div class="hub-row-title">${esc(fieldLabel(c.fieldName))}</div>
-          <div class="hub-row-sub">
-            <span class="faint">${esc(c.currentValue || '—')}</span>
-            ${ICONS.arrow}
-            <strong>${esc(c.requestedValue || '—')}</strong>
-          </div>
-          <div class="hub-row-meta">${esc(relTime(c.createdAt))}${c.reviewNote ? ` · ${esc(c.reviewNote)}` : ''}</div>
-        </div>
-        <span class="badge ${badge}"><span class="dot"></span>${esc(c.status)}</span>
-      </div>`;
-    }).join('')}
-  </div>`;
-}
-
 function fieldLabel(fieldName) {
   const f = CORRECTABLE_FIELDS.find((x) => x.field === fieldName);
   return f ? f.label : String(fieldName || '').replace(/_/g, ' ');
-}
-
-/* =============================================================================
-   Match services — seats, photo positions and parking permits
-   ========================================================================== */
-
-async function loadHubServices() {
-  try {
-    const [matches, bookings, vapps] = await Promise.all([
-      API.cget('/matches'),
-      API.cget('/bookings'),
-      API.cget('/vapps'),
-    ]);
-    hubState.matches = matches.matches || [];
-    hubState.bookings = bookings.bookings || [];
-    hubState.vapps = vapps.vapps || [];
-  } catch (e) { hubErr(e); if (hubBody()) hubBody().innerHTML = ''; return; }
-  renderHubServices();
-}
-
-function renderHubServices() {
-  const el = hubBody();
-  if (!el) return;
-
-  let html = '';
-
-  // What the client already holds comes first: on a matchday that is the thing
-  // they open the app to check.
-  const confirmed = hubState.bookings.filter((b) => b.status === 'CONFIRMED');
-  html += `<div class="section-label">${tHtml('me.bookings')}</div>`;
-  html += confirmed.length
-    ? `<div class="card hub-list">${confirmed.map(bookingRowHtml).join('')}</div>`
-    : emptyHtml('No seats or photo positions booked yet.');
-
-  const liveVapps = hubState.vapps.filter((v) => v.status === 'PENDING' || v.status === 'APPROVED');
-  html += `<div class="section-label">${tHtml('me.vapps')}</div>`;
-  html += liveVapps.length
-    ? `<div class="card hub-list">${liveVapps.map(vappRowHtml).join('')}</div>`
-    : emptyHtml('No parking permits requested yet.');
-
-  html += `<div class="section-label">Matches</div>`;
-  if (!hubState.matches.length) {
-    html += emptyHtml('No matches are open for booking yet.');
-  } else {
-    const byDate = {};
-    for (const m of hubState.matches) (byDate[m.matchDate] = byDate[m.matchDate] || []).push(m);
-    for (const date of Object.keys(byDate).sort()) {
-      html += `<div class="day-group">${dayHeading(date)}<div class="card card-gold">`;
-      for (const m of byDate[date]) html += matchRowHtml(m);
-      html += '</div></div>';
-    }
-  }
-
-  el.innerHTML = html;
-
-  el.querySelectorAll('[data-cancel-booking]').forEach((b) =>
-    b.addEventListener('click', () => cancelBooking(b.dataset.cancelBooking)));
-  el.querySelectorAll('[data-cancel-vapp]').forEach((b) =>
-    b.addEventListener('click', () => cancelVapp(b.dataset.cancelVapp)));
-  el.querySelectorAll('[data-match]').forEach((b) =>
-    b.addEventListener('click', () => toggleMatch(b.dataset.match)));
-  el.querySelectorAll('[data-vapp-for]').forEach((b) =>
-    b.addEventListener('click', () => openVappForm(b.dataset.vappFor)));
-
-  if (hubState.openMatchId) renderInventory(hubState.openMatchId);
-}
-
-function matchTitle(m) {
-  if (m.homeTeam && m.awayTeam) return `${m.homeTeam} v ${m.awayTeam}`;
-  return m.matchCode || 'Match';
-}
-
-function matchRowHtml(m) {
-  const open = m.bookingStatus === 'OPEN';
-  const badge = open ? 'badge-green' : m.bookingStatus === 'CLOSED' ? 'badge-gray' : 'badge-amber';
-  const expanded = hubState.openMatchId === m.id;
-  return `<div class="hub-match">
-    <div class="hub-match-head">
-      <div class="hub-match-main">
-        <div class="hub-row-title">${esc(matchTitle(m))}</div>
-        <div class="hub-row-meta mono">${esc(m.matchCode || '')}${m.kickoffAt ? ` · ${esc(clockTime(m.kickoffAt))}` : ''}</div>
-      </div>
-      <span class="badge ${badge}"><span class="dot"></span>${esc(m.bookingStatus)}</span>
-    </div>
-    <div class="hub-match-actions">
-      <button class="btn btn-ghost btn-sm" data-match="${esc(m.id)}">
-        ${ICONS.ticket}<span>${expanded ? 'Hide positions' : 'Seats & positions'}</span></button>
-      <button class="btn btn-ghost btn-sm" data-vapp-for="${esc(m.id)}">${ICONS.map}<span>Parking permit</span></button>
-    </div>
-    ${expanded ? `<div class="hub-inv" id="hub-inv-${esc(m.id)}">${loadingHtml()}</div>` : ''}
-    <div id="hub-vapp-${esc(m.id)}"></div>
-  </div>`;
-}
-
-async function toggleMatch(matchId) {
-  if (hubState.openMatchId === matchId) {
-    hubState.openMatchId = null;
-    renderHubServices();
-    return;
-  }
-  hubState.openMatchId = matchId;
-  renderHubServices();
-  if (!hubState.inventory[matchId]) {
-    try {
-      const r = await API.cget('/matches/' + encodeURIComponent(matchId) + '/inventory');
-      hubState.inventory[matchId] = r.inventory || [];
-    } catch (e) { hubErr(e); hubState.inventory[matchId] = []; }
-  }
-  renderInventory(matchId);
-}
-
-function renderInventory(matchId) {
-  const el = document.getElementById('hub-inv-' + matchId);
-  if (!el) return;
-  const spots = hubState.inventory[matchId];
-  if (!spots) { el.innerHTML = loadingHtml(); return; }
-  if (!spots.length) { el.innerHTML = `<div class="empty hub-inv-empty">${ICONS.info}<div>Nothing published for this match yet.</div></div>`; return; }
-
-  // What this client already holds for this match, so a booked position reads
-  // as booked rather than offering a second seat the server would refuse.
-  const mine = new Set(hubState.bookings
-    .filter((b) => b.matchId === matchId && b.status === 'CONFIRMED')
-    .map((b) => b.inventoryId));
-
-  el.innerHTML = spots.map((s) => {
-    const full = Number(s.remaining) <= 0;
-    const closed = s.status !== 'OPEN';
-    const booked = mine.has(s.id);
-    const label = INVENTORY_LABEL[s.inventoryType] || s.inventoryType;
-    let action;
-    if (booked) action = `<span class="badge badge-green"><span class="dot"></span>Booked</span>`;
-    else if (closed) action = `<span class="badge badge-gray">Closed</span>`;
-    else if (full) action = `<span class="badge badge-red">Full</span>`;
-    else action = `<button class="btn btn-primary btn-sm" data-book="${esc(s.id)}" data-book-match="${esc(matchId)}">${ICONS.check}<span>Book</span></button>`;
-    return `<div class="hub-spot">
-      <div class="hub-spot-main">
-        <div class="hub-row-title">${esc(s.positionCode)} <span class="faint">· ${esc(label)}</span></div>
-        <div class="hub-row-meta">
-          ${esc(s.sectionOrZone || '')}${s.sectionOrZone ? ' · ' : ''}
-          Tier ${esc(String(s.minPriorityTier))} and above
-          ${s.allowedCategories && s.allowedCategories.length ? ` · ${esc(s.allowedCategories.join(', '))}` : ''}
-          · <strong>${esc(String(s.remaining))}</strong> of ${esc(String(s.capacity))} free
-        </div>
-      </div>
-      ${action}
-    </div>`;
-  }).join('');
-
-  el.querySelectorAll('[data-book]').forEach((b) =>
-    b.addEventListener('click', () => bookSpot(b.dataset.bookMatch, b.dataset.book, b)));
-}
-
-async function bookSpot(matchId, inventoryId, btn) {
-  if (btn) btn.disabled = true;
-  try {
-    await API.cpost('/bookings', { matchId, inventoryId });
-    toast('Booked. Your reference is in "My seats & positions".', 'success');
-    // The counts just changed for everyone, so re-read rather than guess.
-    delete hubState.inventory[matchId];
-    await loadHubServices();
-    if (hubState.openMatchId === matchId) await toggleMatchReload(matchId);
-  } catch (e) {
-    if (btn) btn.disabled = false;
-    hubErr(e);
-    delete hubState.inventory[matchId];
-    if (hubState.openMatchId === matchId) await toggleMatchReload(matchId);
-  }
-}
-
-/** Re-fetch and repaint one match's inventory without collapsing it. */
-async function toggleMatchReload(matchId) {
-  try {
-    const r = await API.cget('/matches/' + encodeURIComponent(matchId) + '/inventory');
-    hubState.inventory[matchId] = r.inventory || [];
-  } catch (e) { hubState.inventory[matchId] = []; }
-  renderInventory(matchId);
-}
-
-function bookingRowHtml(b) {
-  const badge = BOOKING_BADGE[b.status] || 'badge-gray';
-  const match = hubState.matches.find((m) => m.id === b.matchId);
-  return `<div class="hub-row">
-    <div class="hub-row-main">
-      <div class="hub-row-title">${esc(INVENTORY_LABEL[b.inventoryType] || b.inventoryType)}</div>
-      <div class="hub-row-sub">${esc(match ? matchTitle(match) : b.matchId)}</div>
-      <div class="hub-row-meta mono">${esc(b.id)}</div>
-    </div>
-    <div class="hub-row-side">
-      <span class="badge ${badge}"><span class="dot"></span>${esc(b.status)}</span>
-      ${b.status === 'CONFIRMED'
-        ? `<button class="btn btn-ghost btn-sm" data-cancel-booking="${esc(b.id)}">${ICONS.close}<span>Cancel</span></button>`
-        : ''}
-    </div>
-  </div>`;
-}
-
-async function cancelBooking(id) {
-  if (!confirm('Give up this seat? Someone else may take it straight away.')) return;
-  try {
-    await API.cdel('/bookings/' + encodeURIComponent(id));
-    toast('Cancelled.', 'success');
-    hubState.inventory = {};
-    await loadHubServices();
-  } catch (e) { hubErr(e); }
-}
-
-function vappRowHtml(v) {
-  const badge = VAPP_BADGE[v.status] || 'badge-gray';
-  const match = hubState.matches.find((m) => m.id === v.matchId);
-  return `<div class="hub-row">
-    <div class="hub-row-main">
-      <div class="hub-row-title">Zone ${esc(v.parkingZoneCode)}</div>
-      <div class="hub-row-sub">${esc(match ? matchTitle(match) : v.matchId)}</div>
-      <div class="hub-row-meta">${v.vehiclePlate ? `${esc(v.vehiclePlate)} · ` : ''}<span class="mono">${esc(v.id)}</span>
-        ${v.decisionNote ? ` · ${esc(v.decisionNote)}` : ''}</div>
-    </div>
-    <div class="hub-row-side">
-      <span class="badge ${badge}"><span class="dot"></span>${esc(v.status)}</span>
-      ${v.status === 'PENDING'
-        ? `<button class="btn btn-ghost btn-sm" data-cancel-vapp="${esc(v.id)}">${ICONS.close}<span>Withdraw</span></button>`
-        : ''}
-    </div>
-  </div>`;
-}
-
-function openVappForm(matchId) {
-  const host = document.getElementById('hub-vapp-' + matchId);
-  if (!host) return;
-  if (host.innerHTML) { host.innerHTML = ''; return; }
-  host.innerHTML = `<div class="editor hub-vapp-editor">
-    <div class="hub-fix-editor-h">${ICONS.map}<strong>Vehicle parking permit</strong></div>
-    <div class="row2">
-      <div class="field"><label for="vapp-zone-${esc(matchId)}">Parking zone</label>
-        <input class="input mono" id="vapp-zone-${esc(matchId)}" placeholder="e.g. P1"></div>
-      <div class="field"><label for="vapp-plate-${esc(matchId)}">Vehicle plate <span class="hint">— optional</span></label>
-        <input class="input" id="vapp-plate-${esc(matchId)}" placeholder="Plate number"></div>
-    </div>
-    <div class="field"><label for="vapp-note-${esc(matchId)}">Notes <span class="hint">— optional</span></label>
-      <textarea class="textarea" id="vapp-note-${esc(matchId)}" placeholder="Anything the parking team should know"></textarea></div>
-    <div class="editor-actions">
-      <button class="btn btn-ghost btn-sm" data-vapp-cancel>Cancel</button>
-      <button class="btn btn-primary btn-sm" data-vapp-send>${ICONS.check}<span>Request permit</span></button>
-    </div>
-  </div>`;
-  host.querySelector('[data-vapp-cancel]').addEventListener('click', () => { host.innerHTML = ''; });
-  host.querySelector('[data-vapp-send]').addEventListener('click', () => submitVapp(matchId, host));
-}
-
-async function submitVapp(matchId, host) {
-  const btn = host.querySelector('[data-vapp-send]');
-  const parkingZoneCode = (document.getElementById('vapp-zone-' + matchId).value || '').trim();
-  const vehiclePlate = (document.getElementById('vapp-plate-' + matchId).value || '').trim();
-  const notes = (document.getElementById('vapp-note-' + matchId).value || '').trim();
-  if (!parkingZoneCode) { toast('Please enter a parking zone.', 'error'); return; }
-  if (btn) btn.disabled = true;
-  try {
-    await API.cpost('/vapps', { matchId, parkingZoneCode, vehiclePlate, notes });
-    toast('Permit requested — the parking team will review it.', 'success');
-    await loadHubServices();
-  } catch (e) {
-    if (btn) btn.disabled = false;
-    hubErr(e);
-  }
-}
-
-async function cancelVapp(id) {
-  if (!confirm('Withdraw this parking permit request?')) return;
-  try {
-    await API.cdel('/vapps/' + encodeURIComponent(id));
-    toast('Withdrawn.', 'success');
-    await loadHubServices();
-  } catch (e) { hubErr(e); }
 }

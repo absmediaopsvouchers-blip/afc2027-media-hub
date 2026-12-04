@@ -895,6 +895,20 @@ async function waitForServer() {
     (await GET(`/api/transport/subscriptions?endpoint=${encodeURIComponent(EP1)}`)).body.length, 0);
 
   // -------------------------------------------------------------------------
+  section('meal vouchers and match tickets live behind My Hub');
+
+  eq('the public voucher form is closed', sig(await POST('/api/vouchers', { email: 'x@example.com' })), [401, 'HUB_SIGNIN_REQUIRED']);
+  eq('...and so is the public voucher list', sig(await GET('/api/vouchers/active?email=x%40example.com')), [401, 'HUB_SIGNIN_REQUIRED']);
+  eq('My Hub vouchers need a session', sig(await GET('/api/me/vouchers')), [401, 'CLIENT_AUTH_REQUIRED']);
+  eq('...and issuing one does too', sig(await POST('/api/me/vouchers', {})), [401, 'CLIENT_AUTH_REQUIRED']);
+  const myV = await GET('/api/me/vouchers', { client: T1 });
+  eq('a signed-in client lists today\'s vouchers', myV.status, 200);
+  ok('...as an array', Array.isArray(myV.body && myV.body.vouchers));
+  eq('match tickets need a session', sig(await GET('/api/me/tickets')), [401, 'CLIENT_AUTH_REQUIRED']);
+  const tk = await GET('/api/me/tickets', { client: T1 });
+  eq('without the MEO link, tickets say so instead of failing', [tk.status, tk.body && tk.body.connected], [200, false]);
+
+  // -------------------------------------------------------------------------
   section('logout');
 
   eq('logging out answers ok', (await POST('/api/auth/logout', {}, { client: T1 })).status, 200);

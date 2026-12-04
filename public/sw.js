@@ -11,7 +11,7 @@
        the daily voucher limits must be enforced server-side).
    ========================================================================== */
 
-const CACHE = 'media-hub-v45';
+const CACHE = 'media-hub-v46';
 
 // SVG country flags for the press-conference language chips (bundled locally so
 // they render on every OS — Windows has no Unicode flag glyphs — and offline).
@@ -23,6 +23,7 @@ const SHELL = [
   '/index.html',
   '/admin.html',
   '/css/styles.css',
+  '/css/client.css',
   '/css/admin.css',
   '/js/common.js',
   '/js/push.js',

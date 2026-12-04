@@ -479,20 +479,15 @@ function langChips(codes) {
 // Design Studio → Languages, stored in THEME.uiStrings. The app shows English
 // as the primary line and the admin-chosen second language stacked underneath.
 const UI_STRINGS = {
-  'tab.voucher':      { en: 'Meals',            ar: 'الوجبات' },
   'tab.press':        { en: 'Press',            ar: 'الصحافة' },
   'tab.news':         { en: 'News',             ar: 'الأخبار' },
   'tab.transport':    { en: 'Transport',        ar: 'النقل' },
   'tab.me':           { en: 'My Hub',           ar: 'حسابي' },
 
-  'meals.title':      { en: 'Meal Voucher',     ar: 'قسيمة الوجبة' },
-  'meals.login.sub':  { en: 'Sign in with your accredited email to access your meal vouchers.', ar: 'سجّل الدخول ببريدك الإلكتروني المعتمد للوصول إلى قسائم وجباتك.' },
-  'meals.form.sub':   { en: 'Generate your digital catering voucher. Limits are enforced centrally, per day.', ar: 'أنشئ قسيمة الطعام الرقمية الخاصة بك. يتم تطبيق الحدود مركزياً، لكل يوم.' },
   'meals.email.label':{ en: 'Accredited email address', ar: 'البريد الإلكتروني المعتمد' },
-  'meals.continue':   { en: 'Continue',         ar: 'متابعة' },
-  'meals.signedInAs': { en: 'Signed in as',     ar: 'تم تسجيل الدخول باسم' },
-  'meals.signout':    { en: 'Sign out',         ar: 'تسجيل الخروج' },
-  'meals.generate':   { en: 'Generate Voucher', ar: 'إنشاء القسيمة' },
+  'meals.today':      { en: 'Today’s vouchers', ar: 'قسائم اليوم' },
+  'meals.new':        { en: 'Get a meal voucher', ar: 'احصل على قسيمة وجبة' },
+  'meals.generate':   { en: 'Get voucher',      ar: 'احصل على القسيمة' },
   'meals.backToVouchers': { en: 'Back to my vouchers', ar: 'العودة إلى قسائمي' },
 
   'press.title':      { en: 'Press Conferences', ar: 'المؤتمرات الصحفية' },
@@ -523,29 +518,34 @@ const UI_STRINGS = {
   'training.access.MIXED_ZONE':   { en: 'Mixed zone only',     ar: 'المنطقة المختلطة فقط' },
   'training.access.CLOSED':       { en: 'Closed session',      ar: 'حصة مغلقة' },
 
-  'me.title':         { en: 'My Accreditation', ar: 'اعتمادي' },
-  'me.sub':           { en: 'Your accreditation details, match services and correction requests.', ar: 'بيانات اعتمادك، وخدمات المباريات، وطلبات التصحيح.' },
-  'me.login.sub':     { en: 'Sign in with your accredited email and accreditation number.', ar: 'سجّل الدخول ببريدك الإلكتروني المعتمد ورقم اعتمادك.' },
+  'me.title':         { en: 'My Hub',            ar: 'حسابي' },
+  'me.login.title':   { en: 'Sign in to My Hub', ar: 'تسجيل الدخول إلى حسابي' },
+  'me.login.sub':     { en: 'Use the email and accreditation number on your accreditation record. Meal vouchers, match tickets and parking permits are here.', ar: 'استخدم البريد الإلكتروني ورقم الاعتماد المسجلين في سجل اعتمادك. قسائم الوجبات وتذاكر المباريات وتصاريح الركن هنا.' },
   'me.acr.label':     { en: 'Accreditation number', ar: 'رقم الاعتماد' },
   'me.signin':        { en: 'Sign in',           ar: 'تسجيل الدخول' },
   'me.signout':       { en: 'Sign out',          ar: 'تسجيل الخروج' },
+  'me.tab.meals':     { en: 'Meals',             ar: 'الوجبات' },
+  'me.tab.tickets':   { en: 'Tickets',           ar: 'التذاكر' },
+  'me.tab.parking':   { en: 'Parking',           ar: 'الركن' },
   'me.tab.profile':   { en: 'Profile',           ar: 'الملف' },
-  'me.tab.services':  { en: 'Match services',    ar: 'خدمات المباريات' },
   'me.corrections':   { en: 'Correction requests', ar: 'طلبات التصحيح' },
   'me.requestFix':    { en: 'Request a correction', ar: 'طلب تصحيح' },
-  'me.bookings':      { en: 'My seats & positions', ar: 'مقاعدي ومواقعي' },
   'me.vapps':         { en: 'My parking permits', ar: 'تصاريح الركن' },
+  'tickets.mine':     { en: 'Your tickets',      ar: 'تذاكرك' },
+  'tickets.matches':  { en: 'Upcoming matches',  ar: 'المباريات القادمة' },
+  'tickets.request':  { en: 'Send request',      ar: 'إرسال الطلب' },
 };
 
 // Ordered groups purely for the admin translation editor's layout.
 const UI_STRING_GROUPS = [
-  { label: 'Navigation tabs', keys: ['tab.voucher', 'tab.press', 'tab.news', 'tab.transport'] },
-  { label: 'Meal voucher', keys: ['meals.title', 'meals.login.sub', 'meals.form.sub', 'meals.email.label', 'meals.continue', 'meals.signedInAs', 'meals.signout', 'meals.generate', 'meals.backToVouchers'] },
+  { label: 'Navigation tabs', keys: ['tab.press', 'tab.news', 'tab.transport', 'tab.me'] },
+  { label: 'Meal vouchers (My Hub)', keys: ['meals.today', 'meals.new', 'meals.generate', 'meals.backToVouchers'] },
+  { label: 'Match tickets (My Hub)', keys: ['tickets.mine', 'tickets.matches', 'tickets.request'] },
   { label: 'Press conferences', keys: ['press.title', 'press.sub', 'press.empty'] },
   { label: 'News & media', keys: ['news.title', 'news.sub', 'news.empty'] },
   { label: 'Transport', keys: ['transport.title', 'transport.sub', 'transport.stadium', 'transport.training', 'transport.empty', 'transport.departures', 'transport.remind', 'transport.reminding', 'transport.status.ON_TIME', 'transport.status.DELAYED', 'transport.status.CANCELLED', 'transport.status.SUSPENDED'] },
   { label: 'Training sessions', keys: ['training.title', 'training.empty', 'training.access.OPEN_MEDIA', 'training.access.FIRST_15_MIN', 'training.access.MIXED_ZONE', 'training.access.CLOSED'] },
-  { label: 'My Accreditation', keys: ['tab.me', 'me.title', 'me.sub', 'me.login.sub', 'me.acr.label', 'me.signin', 'me.signout', 'me.tab.profile', 'me.tab.services', 'me.corrections', 'me.requestFix', 'me.bookings', 'me.vapps'] },
+  { label: 'My Hub', keys: ['me.title', 'me.login.title', 'me.login.sub', 'meals.email.label', 'me.acr.label', 'me.signin', 'me.signout', 'me.tab.meals', 'me.tab.tickets', 'me.tab.parking', 'me.tab.profile', 'me.corrections', 'me.requestFix', 'me.vapps'] },
 ];
 
 /** The admin-chosen second language code ('' = bilingual display off). */

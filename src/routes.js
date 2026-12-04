@@ -82,6 +82,7 @@ const QRCode = require('qrcode');
 const store = require('./store');
 const push = require('./push');
 const meoAuth = require('./meo-auth');
+const meoTickets = require('./meo-tickets');
 const {
   allowedMeals,
   checkEligibility,
@@ -973,17 +974,31 @@ router.post('/auth/login', authLimiter, wrap(async (req, res) => {
   });
 }));
 
-// Issue a voucher — the heart of the system. Every rule is enforced here,
-// server-side, so the browser cannot talk its way around the daily limits.
-router.post('/vouchers', voucherLimiter, wrap(async (req, res) => {
-  const email = String(req.body.email || '').trim().toLowerCase();
-  const accreditationNumber = String(req.body.accreditationNumber || '').trim();
+// Meal vouchers are generated only inside My Hub, behind the client session
+// (email + accreditation, matched together). The old open endpoints answer
+// with this so an app cached from before the change sends the person to sign
+// in rather than failing without a reason.
+const HUB_SIGNIN_REQUIRED = {
+  code: 'HUB_SIGNIN_REQUIRED',
+  error: 'Meal vouchers are now in My Hub. Sign in there with your email and accreditation number.',
+};
+router.post('/vouchers', (req, res) => res.status(401).json(HUB_SIGNIN_REQUIRED));
+router.get('/vouchers', (req, res) => res.status(401).json(HUB_SIGNIN_REQUIRED));
+router.get('/vouchers/active', (req, res) => res.status(401).json(HUB_SIGNIN_REQUIRED));
+
+/**
+ * Issue a voucher — the heart of the system. Every rule is enforced here,
+ * server-side, so the browser cannot talk its way around the daily limits.
+ *
+ * The identity comes from the client session (requireClient), never from the
+ * request body: the session was issued for an email + accreditation pair
+ * matched against the MEO roster, so the allowance is always the caller's own.
+ */
+async function issueVoucher(req, res) {
+  const email = String(req.client.email || '').trim().toLowerCase();
+  const acr = String(req.client.accreditationNumber || '').trim();
   const locationId = String(req.body.locationId || '').trim();
   const mealType = String(req.body.mealType || '').trim();
-
-  if (!isEmail(email)) {
-    return res.status(400).json({ error: 'Please enter a valid email address.' });
-  }
 
   const location = await store.getLocation(locationId);
   if (!location) {
@@ -993,38 +1008,10 @@ router.post('/vouchers', voucherLimiter, wrap(async (req, res) => {
     return res.status(400).json({ error: `Please choose a valid meal type for ${location.name}.` });
   }
 
-  // --- Identity: the accreditation number is the primary key (R: closed loop).
-  // When the MEO gate is on, we re-resolve the accreditation from the roster
-  // server-side and IGNORE any client-supplied value, so a tampered request
-  // can't spoof someone else's allowance. When the gate is off, we fall back to
-  // the legacy first-contact behaviour.
-  let acr = accreditationNumber;
-  let firstTime = false;
-  if (meoAuth.configured) {
-    let lookup;
-    try { lookup = await meoAuth.lookupClientByEmail(email); }
-    catch (err) { return res.status(503).json({ error: 'Could not verify accreditation right now. Please try again.' }); }
-    if (!lookup.found) {
-      return res.status(403).json({ code: 'NOT_ACCREDITED', error: NOT_ACCREDITED_MESSAGE });
-    }
-    acr = lookup.accreditationNumber;
-    const existing = await store.getUserByEmail(email);
-    firstTime = !existing;
-    if (!existing) await store.createUser({ email, accreditationNumber: acr, createdAt: new Date().toISOString() });
-  } else {
-    let user = await store.getUserByEmail(email);
-    firstTime = !user;
-    if (!user) {
-      if (!accreditationNumber) {
-        return res.status(400).json({
-          code: 'ACCREDITATION_REQUIRED',
-          error: 'First-time request: please provide your accreditation number.',
-        });
-      }
-      user = { email, accreditationNumber, createdAt: new Date().toISOString() };
-      await store.createUser(user);
-    }
-    acr = user.accreditationNumber;
+  // The local users table still backs the voucher audit trail; the Hub login
+  // creates the row, this covers a profile an admin set up by hand.
+  if (email && !(await store.getUserByEmail(email))) {
+    await store.createUser({ email, accreditationNumber: acr, createdAt: new Date().toISOString() });
   }
 
   const date = todayInTz();
@@ -1112,43 +1099,30 @@ router.post('/vouchers', voucherLimiter, wrap(async (req, res) => {
   // QR library or internet connection). The catering scanner reads this id.
   const qr = await voucherQr(voucher.id);
 
-  res.status(201).json({ voucher: { ...voucher, qr }, registeredNow: firstTime });
-}));
+  res.status(201).json({ voucher: { ...voucher, qr } });
+}
 
-// All of a media member's vouchers for TODAY (the event-tz calendar day), each
-// with a freshly generated QR. This is what lets the client re-display a user's
-// vouchers after they close/reopen the app — from any device — until the day
-// rolls over. Keyed on email (the cached identity).
-router.get('/vouchers', wrap(async (req, res) => {
-  const email = String(req.query.email || '').trim().toLowerCase();
-  if (!isEmail(email)) return res.status(400).json({ error: 'A valid email is required.' });
-
+/**
+ * The signed-in client's vouchers for TODAY (the event-tz calendar day), each
+ * with a fresh QR, keyed on the accreditation number so a voucher made on a
+ * laptop shows on the phone too. Every status, so a redeemed one stays listed.
+ */
+async function listMyVouchers(req, res) {
   const today = todayInTz();
-  const list = (await store.findUserDayVouchers({ email, date: today }))
-    .sort((a, b) => String(a.issuedAt).localeCompare(String(b.issuedAt)));
-
+  // By email (every status, today) plus any still-pending one filed under the
+  // same accreditation with an older address — both are indexed lookups.
+  const [byEmail, byAcr] = await Promise.all([
+    store.findUserDayVouchers({ email: req.client.email, date: today }),
+    store.findActiveVouchersByAccreditation({ accreditationNumber: req.client.accreditationNumber, date: today }),
+  ]);
+  const seen = new Map();
+  for (const v of [...byEmail, ...byAcr]) seen.set(v.id, v);
+  const list = [...seen.values()].sort((a, b) => String(a.issuedAt).localeCompare(String(b.issuedAt)));
   const vouchers = await Promise.all(
     list.map(async (v) => ({ ...v, status: effectiveStatus(v, today), qr: await voucherQr(v.id) }))
   );
   res.json({ date: today, vouchers });
-}));
-
-// Cross-device retrieval: today's active (Pending) vouchers for an accreditation
-// number, each with a fresh QR. On login the client calls this so a voucher
-// generated on a laptop shows instantly on the phone without re-generating.
-router.get('/vouchers/active', wrap(async (req, res) => {
-  const accreditationNumber = String(req.query.accreditation || '').trim();
-  if (!accreditationNumber) return res.status(400).json({ error: 'An accreditation number is required.' });
-
-  const today = todayInTz();
-  const list = (await store.findActiveVouchersByAccreditation({ accreditationNumber, date: today }))
-    .sort((a, b) => String(a.issuedAt).localeCompare(String(b.issuedAt)));
-
-  const vouchers = await Promise.all(
-    list.map(async (v) => ({ ...v, status: effectiveStatus(v, today), qr: await voucherQr(v.id) }))
-  );
-  res.json({ date: today, vouchers });
-}));
+}
 
 // Live voucher status — lets the client card flip Pending → Redeemed in real time.
 router.get('/vouchers/:id', wrap(async (req, res) => {
@@ -1421,6 +1395,50 @@ router.post('/auth/logout', wrap(async (req, res) => {
 
 router.get('/me/profile', requireClient, wrap(async (req, res) => {
   res.json({ profile: sanitizeClientProfileForResponse(req.client) });
+}));
+
+// ---- my meal vouchers -------------------------------------------------------
+
+router.get('/me/vouchers', requireClient, wrap(listMyVouchers));
+router.post('/me/vouchers', voucherLimiter, requireClient, wrap(issueVoucher));
+
+// ---- my match tickets (MT / PPP, via the MEO Desk Portal) --------------------
+// Requests land in MEO's own queue (ticketRequests, source 'hub'); AFC decides
+// them in the Central Dashboard. See src/meo-tickets.js.
+
+function ticketRoute(fn) {
+  return wrap(async (req, res) => {
+    try {
+      await fn(req, res);
+    } catch (err) {
+      if (err instanceof meoTickets.TicketError) {
+        return res.status(err.status).json({ code: err.code, error: err.message });
+      }
+      console.error('[meo-tickets]', err.message);
+      return res.status(503).json({ code: 'MEO_OFFLINE', error: 'Could not reach the Media Desk system right now. Please try again.' });
+    }
+  });
+}
+
+router.get('/me/tickets', requireClient, ticketRoute(async (req, res) => {
+  res.json(await meoTickets.listForClient(req.client));
+}));
+
+router.get('/me/tickets/:matchId/seats', requireClient, ticketRoute(async (req, res) => {
+  res.json(await meoTickets.seatsForClient(req.client, String(req.params.matchId || '').slice(0, 80)));
+}));
+
+router.post('/me/tickets/:matchId/request', requireClient, clientWriteLimiter, ticketRoute(async (req, res) => {
+  const request = await meoTickets.fileRequest(req.client, String(req.params.matchId || '').slice(0, 80), {
+    seatCode: req.body.seatCode,
+    notes: req.body.notes,
+  });
+  res.status(201).json({ request });
+}));
+
+router.delete('/me/tickets/:matchId/request', requireClient, clientWriteLimiter, ticketRoute(async (req, res) => {
+  await meoTickets.withdrawRequest(req.client, String(req.params.matchId || '').slice(0, 80));
+  res.json({ ok: true });
 }));
 
 router.get('/me/profile/corrections', requireClient, wrap(async (req, res) => {
