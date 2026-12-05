@@ -45,16 +45,18 @@ test('switched off in MEO: no matches, nothing to file', async () => {
   await rejects(tickets.fileRequest(press, 'M01'), 'TICKETS_OFF');
 });
 
-test('MT seat map: the KAS drawing, with taken and blocked seats not free', async () => {
+test('MT seat map: the KAS drawing, taken and blocked seats both just unavailable', async () => {
   fresh();
   const s = await tickets.seatsForClient(press, 'M01');
   assert.equal(s.zone, 'MT');
   assert.ok(s.map && s.map.desks.length > 50, 'the stadium drawing');
   const seat = (local) => s.map.desks.flatMap((d) => d.seats).find((x) => x.local === local);
-  assert.equal(seat('MT-D017-A').state, 'taken');
-  assert.equal(seat('MT-D017-B').state, 'off');
-  assert.equal(seat('MT-D017-C').state, 'free');
-  assert.ok(s.freeCount > 100);
+  assert.equal(seat('MT-D017-A').isAvailable, false); // someone holds it
+  assert.equal(seat('MT-D017-B').isAvailable, false); // blocked
+  assert.equal(seat('MT-D017-C').isAvailable, true);
+  // No desk telemetry: no count of what is left, no reason a seat is out.
+  assert.equal('freeCount' in s, false);
+  assert.equal(JSON.stringify(s).includes('"state"'), false);
 });
 
 test('PPP seat map: the pitch positions by side', async () => {
@@ -63,8 +65,8 @@ test('PPP seat map: the pitch positions by side', async () => {
   assert.equal(s.zone, 'PPP');
   const all = s.pitch.flatMap((g) => g.positions);
   assert.equal(all.length, 120);
-  assert.equal(all.find((p) => p.n === 3).state, 'taken');
-  assert.equal(all.find((p) => p.n === 4).state, 'free');
+  assert.equal(all.find((p) => p.n === 3).isAvailable, false);
+  assert.equal(all.find((p) => p.n === 4).isAvailable, true);
 });
 
 test('a broadcaster has no MT/PPP zone', async () => {
@@ -117,7 +119,7 @@ test('refuses when the client already holds a ticket for the match', async () =>
   fresh({ 'ticketClaims/M01::KAS-MT-D020-A': { matchId: 'M01', seatCode: 'KAS-MT-D020-A', zone: 'MT', clientId: 'ACR-700101', status: 'Approved' } });
   await rejects(tickets.fileRequest(press, 'M01'), 'ALREADY_HOLDS_TICKET');
   const list = await tickets.listForClient(press);
-  assert.deepEqual(list.matches.find((m) => m.id === 'M01').ticket, { seatCode: 'KAS-MT-D020-A', zone: 'MT', status: 'Awaiting collection' });
+  assert.deepEqual(list.matches.find((m) => m.id === 'M01').ticket, { seatCode: 'KAS-MT-D020-A', zone: 'MT' });
 });
 
 test('withdraws an undecided request, never a decided one', async () => {

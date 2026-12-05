@@ -326,11 +326,13 @@ body { background: var(--bg); }
 .pick-title { font-family: var(--font-display); font-weight: 700; font-size: 2rem; line-height: 1; margin: 2px 0; }
 .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; list-style: none; margin: 8px 0 0; padding: 0; font-size: .86rem; color: var(--ink-2); }
 .legend li { display: inline-flex; align-items: center; gap: 6px; }
-.sw { display: inline-block; width: 16px; height: 16px; border-radius: 4px; }
-.sw-free { background: #fde568; border: 1.5px solid #b89300; }
-.sw-taken { background: var(--signal); border: 1.5px solid #8f1f1a; }
-.sw-off { background: repeating-linear-gradient(45deg, var(--off) 0 3px, #e5eae7 3px 6px); border: 1.5px solid #9aa59f; }
-.sw-on { background: var(--turf); border: 1.5px solid #0a4d2f; }
+/* The client sees exactly three seat states (spec §3.4): Available, Unavailable
+   and Your choice. Nothing tells a taken seat from a blocked or unissued one. */
+:root { --seat-avail: #F5DF4D; --seat-avail-line: #b89300; --seat-off: #E2E5EC; --seat-off-line: #c9cdd6; --seat-mine: #141D63; --seat-mine-line: #D8BD6B; }
+.sw { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 4px; font-style: normal; font-size: 10px; font-weight: 800; line-height: 1; }
+.sw-free { background: var(--seat-avail); border: 1.5px solid var(--seat-avail-line); }
+.sw-off { background: var(--seat-off); border: 1.5px solid var(--seat-off-line); }
+.sw-on { background: var(--seat-mine); border: 1.5px solid var(--seat-mine-line); color: var(--seat-mine-line); }
 
 .mini-seg { display: inline-flex; margin: 14px 0 8px; border: 1px solid var(--line); border-radius: 10px; padding: 3px; background: var(--paper); }
 .mini-seg button { border: 0; background: none; padding: 7px 14px; border-radius: 7px; font-weight: 600; color: var(--muted); cursor: pointer; }
@@ -350,18 +352,17 @@ body { background: var(--bg); }
 .tm-backdrop { fill: none; stroke: #cfd6d1; stroke-width: 1.4; }
 .tm-desk-box { fill: #f0f2f1; stroke: #b9c2bc; stroke-width: 1.2; }
 .tm-desk-n { font: 700 22px var(--font-display); fill: #6b7670; pointer-events: none; }
-.tm-desk.st-free .tm-desk-box { fill: #fde568; stroke: #b89300; }
+.tm-desk.st-free .tm-desk-box { fill: var(--seat-avail); stroke: var(--seat-avail-line); }
 .tm-desk.st-free .tm-desk-n { fill: #3d3000; }
 .tm-desk.st-free { cursor: pointer; }
 .tm-desk.st-free:hover .tm-desk-box, .tm-desk.st-free:focus .tm-desk-box { stroke: var(--ink); stroke-width: 3; }
-.tm-desk.st-taken .tm-desk-box { fill: #f6d4d1; stroke: #c98a85; }
-.tm-desk.chosen .tm-desk-box { stroke: var(--turf); stroke-width: 5; }
+.tm-desk.st-off .tm-desk-box { fill: var(--seat-off); stroke: var(--seat-off-line); }
+.tm-desk.chosen .tm-desk-box { stroke: var(--seat-mine); stroke-width: 5; }
 .tm-desk:focus { outline: none; }
 .tm-seat { stroke-width: 1; }
-.tm-seat.st-free { fill: #fff6b8; stroke: #b89300; }
-.tm-seat.st-taken { fill: var(--signal); stroke: #8f1f1a; }
-.tm-seat.st-off { fill: var(--off); stroke: #9aa59f; }
-.tm-seat.st-on { fill: var(--turf); stroke: #0a4d2f; stroke-width: 2.5; }
+.tm-seat.st-free { fill: var(--seat-avail); stroke: var(--seat-avail-line); }
+.tm-seat.st-off { fill: var(--seat-off); stroke: var(--seat-off-line); }
+.tm-seat.st-on { fill: var(--seat-mine); stroke: var(--seat-mine-line); stroke-width: 2.5; }
 
 /* Seat buttons (desk list, pitch positions, the chosen desk) — 44px targets. */
 .seat {
@@ -371,11 +372,10 @@ body { background: var(--bg); }
   font-family: var(--font); font-size: .95rem;
 }
 button.seat { cursor: pointer; }
-.seat.st-free { background: #fde568; color: #2d2400; border: 1.5px solid #b89300; }
+.seat.st-free { background: var(--seat-avail); color: #2d2400; border: 1.5px solid var(--seat-avail-line); }
 .seat.st-free:hover { border-color: var(--ink); }
-.seat.st-taken { background: var(--signal-soft); color: #8f1f1a; border: 1.5px solid #e0a29d; text-decoration: line-through; }
-.seat.st-off { background: repeating-linear-gradient(45deg, #e3e8e5 0 4px, #f1f4f2 4px 8px); color: #7a857f; border: 1.5px solid #cdd4cf; }
-.seat.st-on { background: var(--turf); color: #fff; border: 1.5px solid #0a4d2f; }
+.seat.st-off { background: var(--seat-off); color: #8a909c; border: 1.5px solid var(--seat-off-line); }
+.seat.st-on, .seat.st-on:hover { background: var(--seat-mine); color: #fff; border: 2px solid var(--seat-mine-line); }
 
 .desk-list { list-style: none; margin: 6px 0 0; padding: 0; border-top: 1px solid var(--line); }
 .desk-list li { display: flex; align-items: center; gap: 12px; padding: 8px 2px; border-bottom: 1px solid var(--line); }

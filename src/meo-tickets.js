@@ -7,8 +7,7 @@
  * The Media Hub keeps no seat inventory of its own for these. The MEO Desk
  * Portal (Firestore project `meo-desk-operations-portal`) owns the matches, the
  * seat maps and the tickets; AFC's appointed approvers decide every request in
- * the Central Dashboard, which writes the ticket ("Awaiting collection") that a
- * desk then hands over. The Hub only:
+ * the Central Dashboard, which writes the ticket that a desk then hands over. The Hub only:
  *
  *   • lists the client's matches and whether requests are being taken, using
  *     the same switches and deadline the desks and the QR page use;
@@ -148,14 +147,14 @@ function publicRequest(r) {
   };
 }
 
+/**
+ * The client's own ticket: the seat and zone only. Whether the desk has handed
+ * it over yet ("Awaiting collection" / "Collected") is desk telemetry and stays
+ * on the desk side.
+ */
 function publicTicket(t) {
   if (!t) return null;
-  return {
-    seatCode: t.seatCode,
-    zone: t.zone,
-    // A claim without a status was handed over on the spot (Collected).
-    status: t.status === 'Approved' ? 'Awaiting collection' : 'Collected',
-  };
+  return { seatCode: t.seatCode, zone: t.zone };
 }
 
 /**
@@ -230,9 +229,12 @@ async function seatsForClient(client, matchId) {
   const [seatMap, issuable] = await Promise.all([readSeatMap(matchId), issuableFor(match.venueCode, settings)]);
   const free = new Set(A.freeSeats(match, seatMap, zone, issuable));
   const code = match.venueCode || '';
-  const stateOf = (local) => (free.has(`${code}-${local}`) ? 'free' : seatMap[local] === 'A' ? 'taken' : 'off');
+  // One yes/no per seat. Why a seat cannot be had (someone holds it, it is
+  // blocked, it is a TV desk, it is not issued here) and how many are left are
+  // desk telemetry: none of it leaves the server.
+  const isAvailable = (local) => free.has(`${code}-${local}`);
 
-  const out = { matchId, zone, zoneName: ZONE_NAMES[zone], venueCode: code, venueName: match.venueName || '', freeCount: free.size };
+  const out = { matchId, zone, zoneName: ZONE_NAMES[zone], venueCode: code, venueName: match.venueName || '' };
 
   if (zone === 'MT') {
     const layout = await layoutFor(code);
@@ -243,7 +245,7 @@ async function seatsForClient(client, matchId) {
         backdrop: layout.backdrop,
         desks: layout.desks.map((d) => ({
           n: d.n, cx: d.cx, cy: d.cy, w: d.w, h: d.h, rot: d.rot,
-          seats: d.seats.map((s) => ({ letter: s.letter, local: s.local, cx: s.cx, cy: s.cy, w: s.w, h: s.h, rot: s.rot, state: stateOf(s.local) })),
+          seats: d.seats.map((s) => ({ letter: s.letter, local: s.local, cx: s.cx, cy: s.cy, w: s.w, h: s.h, rot: s.rot, isAvailable: isAvailable(s.local) })),
         })),
       };
     } else {
@@ -252,7 +254,7 @@ async function seatsForClient(client, matchId) {
       out.grid = [];
       for (let n = 1; n <= mtDesks; n++) {
         const pad = String(n).padStart(3, '0');
-        out.grid.push({ n, seats: ['A', 'B', 'C'].map((letter) => ({ letter, local: `MT-D${pad}-${letter}`, state: stateOf(`MT-D${pad}-${letter}`) })) });
+        out.grid.push({ n, seats: ['A', 'B', 'C'].map((letter) => ({ letter, local: `MT-D${pad}-${letter}`, isAvailable: isAvailable(`MT-D${pad}-${letter}`) })) });
       }
     }
   } else {
@@ -263,13 +265,13 @@ async function seatsForClient(client, matchId) {
       const positions = [];
       for (let p = s.from; p <= Math.min(s.to, pppPositions); p++) {
         const local = `PPP-P${String(p).padStart(3, '0')}`;
-        positions.push({ n: p, local, state: stateOf(local) });
+        positions.push({ n: p, local, isAvailable: isAvailable(local) });
       }
       return { side: s.side, positions };
     });
     if (issuable) {
       out.tribunePhoto = [...issuable].filter((l) => l.startsWith('PPP-T')).sort()
-        .map((local) => ({ local, label: local.replace('PPP-T', ''), state: stateOf(local) }));
+        .map((local) => ({ local, label: local.replace('PPP-T', ''), isAvailable: isAvailable(local) }));
     }
   }
   return out;

@@ -526,11 +526,9 @@ async function loadHubTickets() {
 }
 
 function requestBadge(r, t) {
-  if (t) {
-    return t.status === 'Collected'
-      ? `<span class="badge badge-gray">${ICONS.check}Collected</span>`
-      : `<span class="badge badge-green"><span class="dot"></span>Collect at the Media Desk</span>`;
-  }
+  // A ticket is just "confirmed": whether the desk has handed it over yet is
+  // the desk's business, and the server no longer says.
+  if (t) return `<span class="badge badge-green">${ICONS.check}Ticket confirmed</span>`;
   const map = {
     Pending: ['badge-amber', 'Waiting for AFC'],
     Waitlisted: ['badge-amber', 'On the waiting list'],
@@ -579,7 +577,7 @@ function ticketStubHtml(m) {
   const seat = t ? t.seatCode : (r.assignedSeat || r.seatCode || '');
   const seatIsFinal = !!(t || r.assignedSeat);
   let note = '';
-  if (t && t.status !== 'Collected') note = 'Bring your accreditation to the Media Desk at the MMC (day before the match) or the stadium (matchday) to collect the printed ticket.';
+  if (t) note = 'The printed ticket is handed over at the Media Desk at the MMC (day before the match) or the stadium (matchday). Bring your accreditation.';
   else if (r.status === 'Pending' || r.status === 'Waitlisted') note = seat ? `You asked for ${seatLabel(seat)}. AFC may assign a different seat.` : 'You asked for any free seat.';
   else if (r.status === 'Declined') note = r.declineReason ? `Reason: ${r.declineReason}. The Media Desk can help on matchday.` : 'The Media Desk can help on matchday.';
   const canWithdraw = !t && (r.status === 'Pending' || r.status === 'Waitlisted');
@@ -684,10 +682,10 @@ function renderSeatPicker() {
       <div class="stub-when">${esc(matchWhen(m.kickoffAt || m.date))}${m.closesAt ? ` · requests close ${esc(matchWhen(m.closesAt))}` : ''}</div>
     </header>
     <ul class="legend" aria-label="Key">
-      <li><i class="sw sw-free"></i>Free</li><li><i class="sw sw-taken"></i>Taken</li>
-      <li><i class="sw sw-off"></i>Not issued</li><li><i class="sw sw-on"></i>Your choice</li>
+      <li><i class="sw sw-free"></i>Available</li><li><i class="sw sw-off"></i>Unavailable</li>
+      <li><i class="sw sw-on">✓</i>Your choice</li>
     </ul>
-    <p class="fine">${S.freeCount} free ${S.zone === 'MT' ? 'seats' : 'positions'}. Your choice is a preference: AFC confirms the final seat.</p>
+    <p class="fine">Your choice is a preference: AFC confirms the final ${S.zone === 'MT' ? 'seat' : 'position'}.</p>
     <div id="pick-body">${body}</div>
     <div class="pick-bar" id="pick-bar">${pickBarHtml(S)}</div>`;
 
@@ -701,20 +699,14 @@ function renderSeatPicker() {
 function tribuneMapHtml(S) {
   const P = hubState.pick;
   const M = S.map;
-  const deskState = (d) => {
-    if (d.seats.some((s) => s.state === 'free')) return 'free';
-    if (d.seats.some((s) => s.state === 'taken')) return 'taken';
-    return 'off';
-  };
   const desks = M.desks.map((d) => {
-    const st = deskState(d);
+    const st = d.seats.some((s) => s.isAvailable) ? 'free' : 'off';
     const chosen = P.desk === d.n;
-    const free = d.seats.filter((s) => s.state === 'free').length;
-    const seats = d.seats.map((s) => `<rect class="tm-seat st-${s.state}${P.seat === `${S.venueCode}-${s.local}` ? ' st-on' : ''}"
+    const seats = d.seats.map((s) => `<rect class="tm-seat st-${s.isAvailable ? 'free' : 'off'}${P.seat === `${S.venueCode}-${s.local}` ? ' st-on' : ''}"
         x="${s.cx - s.w / 2}" y="${s.cy - s.h / 2}" width="${s.w}" height="${s.h}" rx="2"
         transform="rotate(${s.rot} ${s.cx} ${s.cy})"/>`).join('');
     return `<g class="tm-desk st-${st}${chosen ? ' chosen' : ''}" ${st === 'free' ? `data-desk="${d.n}" tabindex="0" role="button"` : 'aria-hidden="true"'}
-        aria-label="Desk ${d.n}, ${free} free seat${free === 1 ? '' : 's'}">
+        aria-label="Desk ${d.n}, seats available">
       <g transform="translate(${d.cx} ${d.cy}) rotate(${d.rot})">
         <rect class="tm-desk-box" x="${-d.w / 2}" y="${-d.h / 2}" width="${d.w}" height="${d.h}" rx="4"/>
         <text class="tm-desk-n" text-anchor="middle" dominant-baseline="central">${d.n}</text>
@@ -741,19 +733,20 @@ function deskListHtml(S) {
   const desks = S.map
     ? S.map.desks.map((d) => ({ n: d.n, seats: d.seats }))
     : (S.grid || []);
-  const open = desks.filter((d) => d.seats.some((s) => s.state === 'free')).sort((a, b) => a.n - b.n);
-  if (!open.length) return emptyHtml('Every desk seat is taken for this match. Send the request without a seat to join the queue.');
+  const open = desks.filter((d) => d.seats.some((s) => s.isAvailable)).sort((a, b) => a.n - b.n);
+  if (!open.length) return emptyHtml('No desk seats are available for this match. Send the request without a seat to join the queue.');
   return `<ul class="desk-list">${open.map((d) => `<li>
       <span class="desk-n">Desk ${d.n}</span>
-      <span class="desk-seats">${d.seats.map((s) => seatButtonHtml(S, s.local, s.letter, s.state)).join('')}</span>
+      <span class="desk-seats">${d.seats.map((s) => seatButtonHtml(S, s.local, s.letter, s.isAvailable)).join('')}</span>
     </li>`).join('')}</ul>`;
 }
 
-function seatButtonHtml(S, local, label, st) {
+/** One seat or position: Available (a button), Unavailable, or Your choice. */
+function seatButtonHtml(S, local, label, available) {
   const code = `${S.venueCode}-${local}`;
   const on = hubState.pick.seat === code;
-  if (st !== 'free') return `<span class="seat st-${st}" aria-label="${esc(seatLabel(code))}: ${st === 'taken' ? 'taken' : 'not issued'}">${esc(label)}</span>`;
-  return `<button type="button" class="seat st-free${on ? ' st-on' : ''}" data-seat="${esc(code)}" aria-pressed="${on}" aria-label="${esc(seatLabel(code))}">${esc(label)}</button>`;
+  if (!available) return `<span class="seat st-off" aria-label="${esc(seatLabel(code))}: unavailable">${esc(label)}</span>`;
+  return `<button type="button" class="seat st-free${on ? ' st-on' : ''}" data-seat="${esc(code)}" aria-pressed="${on}" aria-label="${esc(seatLabel(code))}">${on ? '✓ ' : ''}${esc(label)}</button>`;
 }
 
 const PITCH_SIDE_LABEL = {
@@ -765,11 +758,11 @@ const PITCH_SIDE_LABEL = {
 function pitchHtml(S) {
   let html = (S.pitch || []).map((g) => `<section class="pitch-side">
     <h3>${esc(PITCH_SIDE_LABEL[g.side] || String(g.side).replace(/-/g, ' '))}</h3>
-    <div class="seat-grid">${g.positions.map((p) => seatButtonHtml(S, p.local, String(p.n), p.state)).join('')}</div>
+    <div class="seat-grid">${g.positions.map((p) => seatButtonHtml(S, p.local, String(p.n), p.isAvailable)).join('')}</div>
   </section>`).join('');
   if (S.tribunePhoto && S.tribunePhoto.length) {
     html += `<section class="pitch-side"><h3>Photo seats on the tribune</h3>
-      <div class="seat-grid">${S.tribunePhoto.map((p) => seatButtonHtml(S, p.local, p.label, p.state)).join('')}</div></section>`;
+      <div class="seat-grid">${S.tribunePhoto.map((p) => seatButtonHtml(S, p.local, p.label, p.isAvailable)).join('')}</div></section>`;
   }
   return html || emptyHtml('No photo positions are listed for this match.');
 }
@@ -779,7 +772,7 @@ function pickBarHtml(S) {
   let chooser = '';
   if (S.zone === 'MT' && P.view === 'map' && P.desk != null && S.map) {
     const d = S.map.desks.find((x) => x.n === P.desk);
-    if (d) chooser = `<div class="pick-desk"><span>Desk ${d.n}</span>${d.seats.map((s) => seatButtonHtml(S, s.local, s.letter, s.state)).join('')}</div>`;
+    if (d) chooser = `<div class="pick-desk"><span>Desk ${d.n}</span>${d.seats.map((s) => seatButtonHtml(S, s.local, s.letter, s.isAvailable)).join('')}</div>`;
   }
   return `${chooser}
     <div class="pick-choice">
