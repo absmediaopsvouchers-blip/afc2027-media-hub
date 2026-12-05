@@ -892,11 +892,119 @@ function pickBarHtml(S) {
       <textarea class="textarea" id="pick-notes" maxlength="500" rows="2" aria-label="Note for AFC" placeholder="e.g. covering both teams, need a power socket"></textarea></details>`;
 }
 
+const TM_ZOOM_MIN = 0.2;
+const TM_ZOOM_MAX = 2;
+
+/**
+ * Set the tribune map's zoom in place (no repaint), keeping the point at
+ * (fx, fy), in px from the map frame's top-left, where it is on screen.
+ * CSS zoom scales the canvas's layout, so a content point at u (zoom-1 px)
+ * sits at u × zoom in the scroller.
+ */
+function setTribuneZoom(z, fx = 0, fy = 0) {
+  const P = hubState.pick;
+  const sc = document.getElementById('tm-scroll');
+  const canvas = sc && sc.querySelector('.tm-canvas');
+  if (!P || !canvas) return;
+  const from = P.zoom || 1;
+  const to = Math.min(TM_ZOOM_MAX, Math.max(TM_ZOOM_MIN, Math.round(z * 100) / 100));
+  if (to === from) return;
+  const ux = (sc.scrollLeft + fx) / from;
+  const uy = (sc.scrollTop + fy) / from;
+  P.zoom = to;
+  canvas.style.zoom = String(to);
+  sc.scrollLeft = ux * to - fx;
+  sc.scrollTop = uy * to - fy;
+}
+
+/**
+ * The tribune map's gestures (spec §3.4.4):
+ *   one finger   pans — the scroller's own touch scrolling, left alone;
+ *   two fingers  pinch-zoom around the point between them, and pan with it;
+ *   trackpad     pinch (ctrl + wheel) zooms around the cursor;
+ *   mouse        drag on the map pans it.
+ * Touch events rather than pointer events: once one finger has started a
+ * native scroll the browser cancels its pointer, and iOS Safari only reports
+ * a two-finger pinch reliably as touches.
+ */
+function wireTribuneGestures() {
+  const sc = document.getElementById('tm-scroll');
+  if (!sc) return;
+  const P = hubState.pick;
+  const rel = (x, y) => { const r = sc.getBoundingClientRect(); return [x - r.left, y - r.top]; };
+  let pinch = null;
+
+  const pinchState = (t) => {
+    const [a, b] = [t[0], t[1]];
+    const [mx, my] = rel((a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2);
+    return { dist: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1, mx, my };
+  };
+  sc.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 2) { pinch = { ...pinchState(e.touches), zoom: P.zoom || 1 }; e.preventDefault(); }
+  }, { passive: false });
+  sc.addEventListener('touchmove', (e) => {
+    if (!pinch || e.touches.length !== 2) return;
+    e.preventDefault(); // no native scroll or page zoom while two fingers are down
+    const now = pinchState(e.touches);
+    // Pan with the fingers' midpoint, then zoom around where it is now.
+    sc.scrollLeft -= now.mx - pinch.mx;
+    sc.scrollTop -= now.my - pinch.my;
+    setTribuneZoom(pinch.zoom * (now.dist / pinch.dist), now.mx, now.my);
+    pinch.mx = now.mx;
+    pinch.my = now.my;
+  }, { passive: false });
+  const endPinch = (e) => {
+    if (pinch && e.touches.length < 2) { pinch = null; P.gestureEndedAt = Date.now(); }
+  };
+  sc.addEventListener('touchend', endPinch);
+  sc.addEventListener('touchcancel', endPinch);
+  // iOS Safari's own page-zoom gesture, which ignores user-scalable=no.
+  ['gesturestart', 'gesturechange'].forEach((t) => sc.addEventListener(t, (e) => e.preventDefault()));
+
+  sc.addEventListener('wheel', (e) => {
+    if (!e.ctrlKey) return; // plain wheel scrolls as usual
+    e.preventDefault();
+    const [fx, fy] = rel(e.clientX, e.clientY);
+    setTribuneZoom((P.zoom || 1) * Math.exp(-e.deltaY * 0.01), fx, fy);
+  }, { passive: false });
+
+  let drag = null;
+  sc.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    drag = { x: e.clientX, y: e.clientY, left: sc.scrollLeft, top: sc.scrollTop, moved: false };
+  });
+  sc.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId == null) return;
+    const dx = e.clientX - drag.x;
+    const dy = e.clientY - drag.y;
+    if (!drag.moved && Math.hypot(dx, dy) < 5) return; // still a click
+    if (!drag.moved) {
+      drag.moved = true;
+      sc.classList.add('is-dragging');
+      // Capture only once it is a drag, so a plain click still reaches its seat.
+      try { sc.setPointerCapture(e.pointerId); } catch (x) { /* pointer already gone */ }
+    }
+    sc.scrollLeft = drag.left - dx;
+    sc.scrollTop = drag.top - dy;
+  });
+  const endDrag = () => {
+    if (!drag) return;
+    if (drag.moved) P.gestureEndedAt = Date.now();
+    sc.classList.remove('is-dragging');
+    drag = null;
+  };
+  sc.addEventListener('pointerup', endDrag);
+  sc.addEventListener('pointercancel', endDrag);
+  sc.addEventListener('lostpointercapture', endDrag);
+}
+
 function wireSeatPicker(S) {
   const P = hubState.pick;
   const body = document.getElementById('pick-body');
   body.addEventListener('click', (e) => {
     const seat = e.target.closest('[data-seat]');
+    // A finger lifted at the end of a pinch or a mouse drag is not a tap.
+    if (seat && Date.now() - (P.gestureEndedAt || 0) < 350) return;
     if (seat) { P.seat = P.seat === seat.dataset.seat ? '' : seat.dataset.seat; renderSeatPickerKeepScroll(); return; }
     const pz = e.target.closest('[data-pzone]');
     if (pz) { P.photoZone = pz.dataset.pzone; renderSeatPicker(); return; }
@@ -905,12 +1013,13 @@ function wireSeatPicker(S) {
     if (chip) { jumpToBay(chip.dataset.bay); return; }
     const z = e.target.closest('[data-zoom]');
     if (z) {
-      P.zoom = z.dataset.zoom === 'fit'
-        ? tribuneFitZoom(S)
-        : Math.min(2, Math.max(0.2, Math.round(((P.zoom || 1) * (Number(z.dataset.zoom) > 0 ? 1.25 : 0.8)) * 100) / 100));
-      renderSeatPickerKeepScroll();
+      const sc = document.getElementById('tm-scroll');
+      if (z.dataset.zoom === 'fit') { setTribuneZoom(tribuneFitZoom(S)); sc.scrollTo(0, 0); return; }
+      // The buttons zoom around the middle of what is on screen.
+      setTribuneZoom((P.zoom || 1) * (Number(z.dataset.zoom) > 0 ? 1.25 : 0.8), sc.clientWidth / 2, sc.clientHeight / 2);
     }
   });
+  wireTribuneGestures();
   wirePickBar(S);
 }
 
