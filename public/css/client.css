@@ -449,3 +449,43 @@ button.seat { cursor: pointer; }
   .pass { animation: pass-in .42s cubic-bezier(.2, .8, .2, 1) both; }
   @keyframes pass-in { from { transform: translateY(-8px) rotate(-.6deg); opacity: 0; } to { transform: none; opacity: 1; } }
 }
+
+/* ---- Select a Match: fixture cards (spec §3.3) ---------------------------- */
+.mcards-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.role-pill {
+  display: inline-flex; align-items: center; min-height: 28px; padding: 3px 12px; border-radius: 999px;
+  background: #141D63; color: #fff; font-weight: 700; font-size: .8rem; letter-spacing: .02em;
+  box-shadow: inset 0 0 0 1px #D8BD6B;
+}
+.mcards { display: grid; gap: 12px; margin-top: 4px; }
+.mcard { background: #fff; border: 1px solid #E2E8F0; border-radius: 16px; padding: 14px 16px; }
+.mcard.is-open { box-shadow: 0 2px 12px rgba(20, 29, 99, .07); }
+.mcard-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mcard-kicker { font-size: .78rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.mcard-title { font-family: var(--font-display); font-weight: 700; font-size: 1.45rem; line-height: 1.1; margin: 6px 0 2px; }
+.mcard-meta { margin: 0; color: var(--ink-2); font-size: .92rem; }
+.mcard-avail { display: flex; align-items: center; gap: 7px; margin: 10px 0 0; font-size: .88rem; font-weight: 600; color: #047857; }
+.mcard-avail .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; flex: 0 0 auto; }
+.mcard-avail.is-full { color: #8a909c; }
+.mcard-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 12px; padding-top: 12px; border-top: 1px solid #EEF0F5; }
+.mcard-note { font-size: .85rem; color: var(--muted); flex: 1 1 160px; }
+.mcard-foot .btn { min-height: 44px; flex: 0 0 auto; }
+.mpill { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 999px; font-size: .78rem; font-weight: 700; white-space: nowrap; }
+.mpill-open { background: #d1fae5; color: #047857; }
+.mpill-grey { background: #E2E5EC; color: #5b6170; }
+.mpill-amber { background: #fef3c7; color: #92400e; }
+.mpill-red { background: #fee2e2; color: #991b1b; }
+.mpill-mine { background: #141D63; color: #fff; box-shadow: inset 0 0 0 1.5px #D8BD6B; }
+
+/* ---- PHO: Pitch Photo Positions | Tribune Photo Seats (spec §3.4.2) ------- */
+.zone-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 12px 0 8px; padding: 4px; border-radius: 12px; background: #F2F3F7; border: 1px solid var(--line); }
+.zone-switch button {
+  min-height: 44px; border: 0; border-radius: 9px; background: none; cursor: pointer;
+  font-weight: 700; font-size: .88rem; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+}
+.zone-switch button.on { background: #141D63; color: #fff; box-shadow: inset 0 0 0 1.5px #D8BD6B; }
+.zone-tag { padding: 1px 7px; border-radius: 999px; background: #E2E5EC; color: #5b6170; font-size: .7rem; font-weight: 800; text-transform: uppercase; letter-spacing: .04em; }
+.zone-switch button.on .zone-tag { background: rgba(255, 255, 255, .18); color: #fff; }
+.zone-notice { display: flex; align-items: flex-start; gap: 10px; margin: 0 0 10px; padding: 10px 12px; border-radius: 12px; background: #fff7e0; border: 1px solid #f2d585; color: #6b4d00; font-size: .9rem; }
+.zone-notice p { margin: 0; flex: 1; }
+.zone-notice button { flex: 0 0 auto; width: 44px; height: 44px; margin: -10px -8px -10px 0; border: 0; border-radius: 8px; background: none; color: inherit; cursor: pointer; font-size: 1.1rem; }

@@ -78,7 +78,7 @@ function matchWhen(iso, withTime = true) {
 
 function teamsOf(m) {
   const t = (m.teams || []).filter(Boolean);
-  return t.length ? t.join(' v ') : m.id;
+  return t.length ? t.join(' vs ') : m.id;
 }
 
 /** "KAS-MT-D017-C" → "Desk 17 · seat C";  "KAS-PPP-P045" → "Position 45". */
@@ -553,18 +553,20 @@ function renderHubTickets() {
   }
 
   const mine = T.matches.filter((m) => m.ticket || m.request);
-  const rest = T.matches.filter((m) => !m.ticket && !m.request);
   let html = '';
 
   if (mine.length) {
     html += `<h2 class="hub-h">${tHtml('tickets.mine')}</h2><div class="stubs">${mine.map(ticketStubHtml).join('')}</div>`;
   }
 
-  html += `<h2 class="hub-h">${tHtml('tickets.matches')}</h2>
-    <p class="hub-lede">${esc(ZONE_NAME[T.zone])}: choose a seat and send a request. AFC reviews every request and the Media Desk hands over the printed ticket.</p>`;
-  html += rest.length
-    ? `<ul class="rows">${rest.map(matchRowHtml).join('')}</ul>`
-    : emptyHtml('No other matches are listed yet.');
+  html += `<div class="mcards-head">
+      <h2 class="hub-h">Select a Match</h2>
+      <span class="role-pill">${esc(T.role)} · ${T.zone === 'PPP' ? 'Photo Positions' : 'Media Tribune'}</span>
+    </div>
+    <p class="hub-lede">Choose a seat and send a request. AFC reviews every request and the Media Desk hands over the printed ticket.</p>`;
+  html += T.matches.length
+    ? `<div class="mcards">${T.matches.map(matchCardHtml).join('')}</div>`
+    : emptyHtml('No matches are listed yet.');
   el.innerHTML = html;
 
   el.querySelectorAll('[data-pick]').forEach((b) => b.addEventListener('click', () => openSeatPicker(b.dataset.pick)));
@@ -599,27 +601,83 @@ function ticketStubHtml(m) {
   </article>`;
 }
 
-function matchRowHtml(m) {
-  let state;
-  if (m.requestsOpen) {
-    state = `<span class="row-meta">Requests close ${esc(matchWhen(m.closesAt))}</span>
-      <span class="row-action"><button type="button" class="btn btn-primary btn-sm" data-pick="${esc(m.id)}">${ICONS.ticket}<span>Choose a seat</span></button></span>`;
-  } else if (m.closedForRole) {
-    state = `<span class="row-meta">${esc(hubState.tickets.role)} tickets are closed for this match.</span>`;
-  } else if (!m.zoneOn) {
-    state = `<span class="row-meta">Requests are not open yet.</span>`;
-  } else {
-    state = `<span class="row-meta">Requests have closed. The Media Desk hands out any free seats first come, first served.</span>`;
+/** A seat code as printed on the card pill: "D17-C", "P45", "F001". */
+function seatCodeText(code) {
+  const c = String(code || '').toUpperCase();
+  let m = c.match(/MT-D(d{3})-([A-Z])$/);
+  if (m) return `D${Number(m[1])}-${m[2]}`;
+  m = c.match(/PPP-P(d{3})$/);
+  if (m) return `P${Number(m[1])}`;
+  m = c.match(/PPP-T([A-Z]d{3})$/);
+  return m ? m[1] : c;
+}
+
+/** The card's status pill: what the client holds, else whether requests are open. */
+function matchPill(m) {
+  const r = m.request;
+  const seat = m.ticket ? m.ticket.seatCode : (r && r.status === 'Approved' ? r.assignedSeat : '');
+  if (seat) return `<span class="mpill mpill-mine">✓ ${esc(seatCodeText(seat))}</span>`;
+  if (r) {
+    const map = { Pending: ['amber', 'Waiting for AFC'], Waitlisted: ['amber', 'Waiting list'], Approved: ['mine', '✓ Approved'], Declined: ['red', 'Declined'] };
+    const [cls, label] = map[r.status] || ['grey', r.status];
+    return `<span class="mpill mpill-${cls}">${esc(label)}</span>`;
   }
-  const day = matchWhen(m.kickoffAt || m.date, false).split(' ');
-  return `<li class="row row-top">
-    <span class="row-date"><b>${esc(day[1] || '')}</b><small>${esc(day[2] || '')}</small></span>
-    <span class="row-main">
-      <span class="row-title">${esc(teamsOf(m))}</span>
-      <span class="row-sub">${esc(m.venueName.replace(/^\[[A-Z0-9]+\]\s*/, ''))}${m.kickoffTime ? ` · ${esc(m.kickoffTime)}` : ''}</span>
-      ${state}
-    </span>
-  </li>`;
+  if (m.phase === 'open') return '<span class="mpill mpill-open">Open</span>';
+  if (m.phase === 'soon') return '<span class="mpill mpill-grey">Opens Soon</span>';
+  return '<span class="mpill mpill-grey">Closed</span>';
+}
+
+/** Which seat areas still have a seat (spec §3.3): yes/no, never how many. */
+function matchAvailability(m) {
+  const a = m.availability;
+  if (!a) return '';
+  let text;
+  let full = false;
+  if ('tribune' in a) {
+    text = a.tribune ? 'Media Tribune seats available' : 'Media Tribune full · your request joins the queue';
+    full = !a.tribune;
+  } else if (a.tribunePhoto == null) {
+    text = a.pitch ? 'Pitch Photo open' : 'Pitch Photo full · your request joins the queue';
+    full = !a.pitch;
+  } else if (a.pitch && a.tribunePhoto) {
+    text = 'Pitch & Tribune Photo open';
+  } else if (a.pitch) {
+    text = 'Pitch Photo open · Tribune Photo full';
+  } else if (a.tribunePhoto) {
+    text = 'Pitch Photo full · Tribune Photo open';
+  } else {
+    text = 'Photo positions full · your request joins the queue';
+    full = true;
+  }
+  return `<p class="mcard-avail${full ? ' is-full' : ''}"><span class="dot"></span>${esc(text)}</p>`;
+}
+
+function matchCardHtml(m) {
+  const T = hubState.tickets;
+  let foot = '';
+  if (m.ticket || m.request) {
+    foot = '<span class="mcard-note">Details above, under your requests and tickets.</span>';
+  } else if (m.phase === 'open') {
+    foot = `<span class="mcard-note">Requests close ${esc(matchWhen(m.closesAt))}</span>
+      <button type="button" class="btn btn-primary btn-sm" data-pick="${esc(m.id)}">Select Seat →</button>`;
+  } else if (m.closedForRole) {
+    foot = `<span class="mcard-note">${esc(T.role)} tickets are closed for this match.</span>`;
+  } else if (m.phase === 'soon') {
+    foot = '<span class="mcard-note">Requests are not open yet.</span>';
+  } else {
+    foot = '<span class="mcard-note">Requests have closed. The Media Desk hands out any free seats first come, first served.</span>';
+  }
+  const kicker = [m.matchNumber ? `Match ${m.matchNumber}` : '', m.stage].filter(Boolean).join(' · ');
+  return `<article class="mcard${m.phase === 'open' && !m.request && !m.ticket ? ' is-open' : ''}">
+    <header class="mcard-head">
+      <span class="mcard-kicker">${esc(kicker || 'Match')}</span>
+      ${matchPill(m)}
+    </header>
+    <h3 class="mcard-title">${esc(teamsOf(m))}</h3>
+    <p class="mcard-meta">${esc(m.venueName.replace(/^[[A-Z0-9]+]s*/, ''))} · ${esc(matchWhen(m.kickoffAt || m.date))}</p>
+    ${matchAvailability(m)}
+    <footer class="mcard-foot">${foot}</footer>
+  </article>`;
 }
 
 async function withdrawTicketRequest(matchId) {
@@ -634,7 +692,7 @@ async function withdrawTicketRequest(matchId) {
 /* ---- the seat picker --------------------------------------------------------- */
 
 async function openSeatPicker(matchId) {
-  hubState.pick = { matchId, seat: '', view: 'map', zoom: 1 };
+  hubState.pick = { matchId, seat: '', view: 'map', zoom: 1, photoZone: 'pitch', noticeDismissed: false };
   const el = hubBody();
   el.innerHTML = loadingHtml();
   scrollViewTop();
@@ -671,13 +729,13 @@ function renderSeatPicker() {
     </div>` : '';
     body = toggle + (P.view === 'map' && S.map ? tribuneMapHtml(S) : deskListHtml(S));
   } else {
-    body = pitchHtml(S);
+    body = photoZoneHtml(S);
   }
 
   el.innerHTML = `
     <button type="button" class="back-link" id="pick-back">${ICONS.back}<span>All matches</span></button>
     <header class="pick-head">
-      <div class="stub-kicker">${esc(S.zoneName)} · ${esc(S.venueName.replace(/^\[[A-Z0-9]+\]\s*/, ''))}</div>
+      <div class="stub-kicker">${esc(S.zone === 'PPP' && P.photoZone === 'tribune' ? 'Tribune Photo Seats' : S.zoneName)} · ${esc(S.venueName.replace(/^\[[A-Z0-9]+\]\s*/, ''))}</div>
       <h2 class="pick-title">${esc(teamsOf(m))}</h2>
       <div class="stub-when">${esc(matchWhen(m.kickoffAt || m.date))}${m.closesAt ? ` · requests close ${esc(matchWhen(m.closesAt))}` : ''}</div>
     </header>
@@ -788,15 +846,39 @@ const PITCH_SIDE_LABEL = {
 };
 
 function pitchHtml(S) {
-  let html = (S.pitch || []).map((g) => `<section class="pitch-side">
+  const html = (S.pitch || []).map((g) => `<section class="pitch-side">
     <h3>${esc(PITCH_SIDE_LABEL[g.side] || String(g.side).replace(/-/g, ' '))}</h3>
     <div class="seat-grid">${g.positions.map((p) => seatButtonHtml(S, p.local, String(p.n), p.isAvailable)).join('')}</div>
   </section>`).join('');
-  if (S.tribunePhoto && S.tribunePhoto.length) {
-    html += `<section class="pitch-side"><h3>Photo seats on the tribune</h3>
-      <div class="seat-grid">${S.tribunePhoto.map((p) => seatButtonHtml(S, p.local, p.label, p.isAvailable)).join('')}</div></section>`;
-  }
-  return html || emptyHtml('No photo positions are listed for this match.');
+  return html || emptyHtml('No pitch photo positions are listed for this match.');
+}
+
+function tribunePhotoHtml(S) {
+  return `<section class="pitch-side"><h3>Photo seats on the Media Tribune</h3>
+    <div class="seat-grid">${S.tribunePhoto.map((p) => seatButtonHtml(S, p.local, p.label, p.isAvailable)).join('')}</div></section>`;
+}
+
+/**
+ * PHO: a two-way switch between Pitch Photo Positions and Tribune Photo Seats
+ * (spec §3.4.2), shown when the stadium has photo seats on the tribune. When
+ * none of those is free for this match the tab says Full and a notice points
+ * back to the pitch, which stays bookable.
+ */
+function photoZoneHtml(S) {
+  const P = hubState.pick;
+  const hasTribune = !!(S.tribunePhoto && S.tribunePhoto.length);
+  if (!hasTribune) { P.photoZone = 'pitch'; return pitchHtml(S); }
+  const tribuneOpen = S.tribunePhoto.some((p) => p.isAvailable);
+  const z = P.photoZone || 'pitch';
+  const tab = (id, label, tag) => `<button type="button" role="tab" data-pzone="${id}" class="${z === id ? 'on' : ''}" aria-selected="${z === id}">
+      <span>${label}</span>${tag ? `<span class="zone-tag">${tag}</span>` : ''}</button>`;
+  const notice = !tribuneOpen && !P.noticeDismissed
+    ? `<div class="zone-notice" role="status"><p><strong>Tribune photo seats are full for this match.</strong> Pitch photo positions are still open.</p>
+        <button type="button" data-dismiss-notice aria-label="Dismiss">×</button></div>`
+    : '';
+  return `<div class="zone-switch" role="tablist" aria-label="Photo area">
+      ${tab('pitch', 'Pitch Photo Positions')}${tab('tribune', 'Tribune Photo Seats', tribuneOpen ? '' : 'Full')}
+    </div>${notice}${z === 'tribune' ? tribunePhotoHtml(S) : pitchHtml(S)}`;
 }
 
 function pickBarHtml(S) {
@@ -816,6 +898,9 @@ function wireSeatPicker(S) {
   body.addEventListener('click', (e) => {
     const seat = e.target.closest('[data-seat]');
     if (seat) { P.seat = P.seat === seat.dataset.seat ? '' : seat.dataset.seat; renderSeatPickerKeepScroll(); return; }
+    const pz = e.target.closest('[data-pzone]');
+    if (pz) { P.photoZone = pz.dataset.pzone; renderSeatPicker(); return; }
+    if (e.target.closest('[data-dismiss-notice]')) { P.noticeDismissed = true; renderSeatPickerKeepScroll(); return; }
     const chip = e.target.closest('[data-bay]');
     if (chip) { jumpToBay(chip.dataset.bay); return; }
     const z = e.target.closest('[data-zoom]');

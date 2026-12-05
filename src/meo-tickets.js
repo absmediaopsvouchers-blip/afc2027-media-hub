@@ -157,6 +157,23 @@ function publicTicket(t) {
   return { seatCode: t.seatCode, zone: t.zone };
 }
 
+// The group of each group-stage match, by match number, from AFC's published
+// schedule (AFC Asian Cup Saudi Arabia 2027 Match Schedule, Feb 2026): matches
+// 1-36 are the group stage, 37-44 the Round of 16, 45-48 the quarter-finals,
+// 49-50 the semi-finals and 51 the final.
+const GROUP_OF_MATCH = 'AABBCCDDEFFEAABBCDDCEEFFBBAACCDDEEFF';
+
+/** "Group A" / "Round of 16" / … for a match number, or '' if unknown. */
+function stageOf(n) {
+  if (!Number.isInteger(n) || n < 1) return '';
+  if (n <= 36) return `Group ${GROUP_OF_MATCH[n - 1]}`;
+  if (n <= 44) return 'Round of 16';
+  if (n <= 48) return 'Quarter-final';
+  if (n <= 50) return 'Semi-final';
+  if (n === 51) return 'Final';
+  return '';
+}
+
 /**
  * The client's matches: every MEO ticket match from today on, with whether a
  * request can be filed now and what they already have for it.
@@ -181,6 +198,7 @@ async function listForClient(client, now = Date.now()) {
 
   // "From today on", in venue time (+03:00), like the desks count matchday.
   const today = new Date(now + 3 * 3600 * 1000).toISOString().slice(0, 10);
+  const issuableByVenue = new Map();
   const matches = [];
   for (const d of matchesSnap.docs) {
     const m = { id: d.id, ...d.data() };
@@ -191,8 +209,33 @@ async function listForClient(client, now = Date.now()) {
     const closedForRole = A.matchClosedRoles(m).includes(role);
     const request = requests.get(m.id) || null;
     const ticket = claims.get(m.id) || null;
+    const requestsOpen = !!zone && !closedForRole && m.status !== 'closed' && R.requestsOpen(m, zone, cfg, now);
+    const phase = requestsOpen ? 'open'
+      : (closedForRole || m.status === 'closed' || (Number.isFinite(cut) && now >= cut)) ? 'closed'
+        : 'soon';
+    // Whether each seat area still has a seat, for a match the client can
+    // still pick in. Yes/no only: how many are left stays with the desks.
+    let availability = null;
+    if (requestsOpen && !request && !ticket) {
+      if (!issuableByVenue.has(m.venueCode)) issuableByVenue.set(m.venueCode, await issuableFor(m.venueCode, settings));
+      const free = A.freeSeats(m, await readSeatMap(m.id), zone, issuableByVenue.get(m.venueCode));
+      if (zone === 'MT') availability = { tribune: free.length > 0 };
+      else {
+        const issuable = issuableByVenue.get(m.venueCode);
+        const hasTribunePhoto = !!issuable && [...issuable].some((l) => l.startsWith('PPP-T'));
+        availability = {
+          pitch: free.some((c) => c.includes('-PPP-P')),
+          tribunePhoto: hasTribunePhoto ? free.some((c) => c.includes('-PPP-T')) : null,
+        };
+      }
+    }
+    const number = Number(m.matchNumber) || Number((/^M(\d+)$/.exec(m.id) || [])[1]) || null;
     matches.push({
       id: m.id,
+      matchNumber: number,
+      stage: stageOf(number),
+      phase,
+      availability,
       teams: (m.teams || []).filter(Boolean),
       venueCode: m.venueCode || '',
       venueName: m.venueName || '',
@@ -202,7 +245,7 @@ async function listForClient(client, now = Date.now()) {
       closesAt: Number.isFinite(cut) ? new Date(cut).toISOString() : null,
       zoneOn,
       closedForRole,
-      requestsOpen: !!zone && !closedForRole && m.status !== 'closed' && R.requestsOpen(m, zone, cfg, now),
+      requestsOpen,
       request: publicRequest(request),
       ticket: publicTicket(ticket),
     });

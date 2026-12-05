@@ -37,6 +37,40 @@ test('lists matches with the request window and category closures', async () => 
   assert.deepEqual(r.matches.map((m) => m.id), ['M02', 'M01', 'M03'], 'soonest first');
 });
 
+test('match cards: number, stage from the AFC schedule, phase and yes/no availability', async () => {
+  fresh({
+    // A Round of 16 match whose requests are switched off for now.
+    'ticketMatches/M40': { ...meoSeed()['ticketMatches/M01'], matchNumber: 40, reservations: { MT: false, PPP: false } },
+  });
+  const byId = Object.fromEntries((await tickets.listForClient(press)).matches.map((m) => [m.id, m]));
+  assert.equal(byId.M01.matchNumber, 1);
+  assert.equal(byId.M01.stage, 'Group A');
+  assert.equal(byId.M01.phase, 'open');
+  assert.deepEqual(byId.M01.availability, { tribune: true });
+  assert.equal(byId.M02.phase, 'closed', 'past the deadline');
+  assert.equal(byId.M03.phase, 'closed', 'PRE closed for this match');
+  assert.equal(byId.M40.stage, 'Round of 16');
+  assert.equal(byId.M40.phase, 'soon', 'switched off, deadline still ahead');
+  assert.equal(byId.M40.availability, null, 'no availability for a match that cannot be picked');
+});
+
+test('match cards: PHO sees pitch and tribune photo separately, tribune full on its own', async () => {
+  fresh();
+  const seats = await tickets.seatsForClient(photo, 'M01');
+  const tribune = seats.tribunePhoto.map((p) => p.local);
+  assert.ok(tribune.length > 0, 'KAS has photo seats on the tribune');
+  let m = (await tickets.listForClient(photo)).matches.find((x) => x.id === 'M01');
+  assert.deepEqual(m.availability, { pitch: true, tribunePhoto: true });
+
+  // Every tribune photo seat taken: the tribune is full, the pitch still open.
+  fresh({ 'ticketMatches/M01/seatMaps/PPP-01': { seats: Object.fromEntries([['PPP-P003', 'A'], ...tribune.map((l) => [l, 'A'])]) } });
+  m = (await tickets.listForClient(photo)).matches.find((x) => x.id === 'M01');
+  assert.deepEqual(m.availability, { pitch: true, tribunePhoto: false });
+  assert.equal(m.phase, 'open');
+  const after = await tickets.seatsForClient(photo, 'M01');
+  assert.ok(after.tribunePhoto.every((p) => p.isAvailable === false));
+});
+
 test('switched off in MEO: no matches, nothing to file', async () => {
   fresh({ 'appSettings/theme': { moduleFlags: { mediaTicketing: false } } });
   const r = await tickets.listForClient(press);
