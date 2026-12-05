@@ -546,3 +546,7 @@ button.seat { cursor: pointer; }
 .zone-notice { display: flex; align-items: flex-start; gap: 10px; margin: 0 0 10px; padding: 10px 12px; border-radius: 12px; background: #fff7e0; border: 1px solid #f2d585; color: #6b4d00; font-size: .9rem; }
 .zone-notice p { margin: 0; flex: 1; }
 .zone-notice button { flex: 0 0 auto; width: 44px; height: 44px; margin: -10px -8px -10px 0; border: 0; border-radius: 8px; background: none; color: inherit; cursor: pointer; font-size: 1.1rem; }
+
+/* ---- My Hub profile: where corrections are made ------------------------- */
+.hub-help { display: flex; gap: 8px; margin: 14px 0 0; padding: 12px 14px; border-radius: 12px; background: #fff; border: 1px solid var(--line); color: var(--ink-2); font-size: .9rem; }
+.hub-help svg { width: 18px; height: 18px; flex: none; margin-top: 2px; color: var(--navy); }

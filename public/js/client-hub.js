@@ -12,14 +12,14 @@
      Tickets  Media Tribune seats (PRE / NRH / DIG) and Pitch Photo Positions
               (PHO): pick a seat on the stadium map and send a request into the
               MEO Desk Portal's queue; AFC decides it in the Central Dashboard
-     Parking  vehicle parking permits (VAPPs) per match
-     Profile  the accreditation record and correction requests
+     Parking  stadium parking permit (VAPP) requests, filed into the MEO Desk
+              Portal's queue; AFC decides them in the Central Dashboard
+     Profile  the MEO accreditation record, read-only (desks correct it in MEO)
 
    Mirrored rules (the server enforces them; the UI only avoids offering what
    would be refused):
      1. The Photo Bib is only rendered for a photographer (canViewPhotoBib).
-     2. A field with a pending correction cannot be submitted again.
-     3. Only the seats the desk map would issue are offered as free.
+     2. Only the seats the desk map would issue are offered as free.
    ========================================================================== */
 
 /** Which My Hub section is showing. app.js sets it for the old #voucher link. */
@@ -27,16 +27,13 @@ const HubNav = { section: 'meals' };
 
 const hubState = {
   profile: null,
-  corrections: [],
-  openForm: null,          // field name of the open correction form
   vouchers: null,          // today's vouchers (null = not loaded yet)
   voucherOpen: null,       // id of the voucher shown full size
   mealForm: { locationId: '', meal: '' },
   tickets: null,           // GET /me/tickets
   seats: {},               // matchId -> GET /me/tickets/:id/seats
   pick: null,              // { matchId, desk, seat, view: 'map' | 'list', zoom }
-  hubMatches: [],          // the Hub's own matches (parking)
-  vapps: [],
+  parking: null,           // GET /me/parking: MEO matches, my requests and permits
 };
 
 let hubPoll = null;
@@ -195,13 +192,12 @@ async function doHubLogin() {
 }
 
 function resetHubData() {
-  hubState.corrections = [];
   hubState.vouchers = null;
   hubState.voucherOpen = null;
   hubState.tickets = null;
   hubState.seats = {};
   hubState.pick = null;
-  hubState.vapps = [];
+  hubState.parking = null;
 }
 
 function hubSignOut() {
@@ -260,7 +256,6 @@ function wireHubShell() {
       const b = e.target.closest('button[data-hub]');
       if (!b || b.dataset.hub === HubNav.section) return;
       HubNav.section = b.dataset.hub;
-      hubState.openForm = null;
       hubState.voucherOpen = null;
       hubState.pick = null;
       renderMe();
@@ -1082,62 +1077,93 @@ async function sendTicketRequest(S) {
 }
 
 /* =============================================================================
-   Parking permits (VAPPs) — the Hub's own matches and zone quotas
+   Parking permits (stadium VAPP) — requests go to the MEO Desk Portal's queue
+   (src/meo-vapps.js); AFC decides them in the Central Dashboard
    ========================================================================== */
 
-const VAPP_BADGE = { PENDING: ['badge-amber', 'Waiting for review'], APPROVED: ['badge-green', 'Approved'], REJECTED: ['badge-red', 'Declined'], CANCELLED: ['badge-gray', 'Withdrawn'] };
+const VAPP_BADGE = {
+  Pending: ['badge-amber', 'Waiting for AFC'],
+  Approved: ['badge-green', 'Approved · collect at the desk'],
+  Rejected: ['badge-red', 'Not approved'],
+  Collected: ['badge-gray', 'Collected'],
+};
 
 async function loadHubParking() {
   try {
-    const [matches, vapps] = await Promise.all([API.cget('/matches'), API.cget('/vapps')]);
-    hubState.hubMatches = matches.matches || [];
-    hubState.vapps = vapps.vapps || [];
+    hubState.parking = await API.cget('/me/parking');
   } catch (e) { hubErr(e); if (hubBody()) hubBody().innerHTML = ''; return; }
   renderHubParking();
 }
 
-function hubMatchTitle(m) {
-  if (m.homeTeam && m.awayTeam) return `${m.homeTeam} v ${m.awayTeam}`;
-  return m.matchCode || 'Match';
+function parkingWindowText(w) {
+  if (!w) return '';
+  if (w.state === 'open') return `Requests close ${matchWhen(w.closesAt)}`;
+  if (w.state === 'upcoming') return `Requests open ${matchWhen(w.opensAt)}`;
+  return 'Requests closed';
 }
 
 function renderHubParking() {
   const el = hubBody();
   if (!el) return;
-  const live = hubState.vapps.filter((v) => v.status === 'PENDING' || v.status === 'APPROVED');
-  let html = '';
-  if (live.length) {
-    html += `<h2 class="hub-h">${tHtml('me.vapps')}</h2><ul class="rows">${live.map(vappRowHtml).join('')}</ul>`;
+  const P = hubState.parking || {};
+  let html = `<h2 class="hub-h">${tHtml('me.vapps')}</h2>
+    <p class="hub-lede">Ask for a stadium parking permit for a match. AFC reviews every request; once approved, collect the permit at the Media Desk.</p>`;
+
+  if (P.connected === false) { el.innerHTML = html + emptyHtml('Parking requests are not available right now.'); return; }
+
+  const permits = P.permits || [];
+  if (permits.length) {
+    html += `<ul class="rows">${permits.map((p) => `<li class="row">
+      <span class="row-icon">${ICONS.map}</span>
+      <span class="row-main">
+        <span class="row-title">Permit <span class="mono">${esc(p.permitRef || '—')}</span></span>
+        <span class="row-sub">${esc(p.venue || '')}${p.matches && p.matches.length ? ` · ${esc(p.matches.join(', '))}` : ''}${p.plateNumber ? ` · ${esc(p.plateNumber)}` : ''}</span>
+      </span>
+      <span class="badge ${p.status === 'Collected' ? 'badge-gray' : 'badge-green'}">${esc(p.status === 'Collected' ? 'Collected' : 'Ready at the desk')}</span>
+    </li>`).join('')}</ul>`;
   }
-  html += `<h2 class="hub-h">Request a permit</h2>`;
-  const withPermit = new Set(live.map((v) => v.matchId));
-  const open = hubState.hubMatches.filter((m) => !withPermit.has(m.id));
-  html += open.length
-    ? `<ul class="rows">${open.map((m) => `<li class="row row-wrap">
-        <span class="row-main">
-          <span class="row-title">${esc(hubMatchTitle(m))}</span>
-          <span class="row-sub">${esc(m.kickoffAt ? matchWhen(m.kickoffAt) : m.matchDate || '')}</span>
-        </span>
-        <button type="button" class="btn btn-ghost btn-sm" data-vapp-for="${esc(m.id)}">${ICONS.map}<span>Request permit</span></button>
-        <div class="row-full" id="hub-vapp-${esc(m.id)}"></div>
-      </li>`).join('')}</ul>`
-    : emptyHtml('No matches are open for parking permits yet.');
+
+  if (!P.eligible) {
+    el.innerHTML = html + emptyHtml('Parking permits for your category are arranged by the broadcast desk.');
+    return;
+  }
+  const rows = P.matches || [];
+  const canAsk = P.enabled;
+  if (!rows.length) {
+    el.innerHTML = html + emptyHtml(canAsk ? 'No matches are taking parking requests yet.' : 'Parking requests are closed at the moment.');
+    return;
+  }
+  html += `<ul class="rows">${rows.map((m) => parkingRowHtml(m, canAsk)).join('')}</ul>`;
   el.innerHTML = html;
-  el.querySelectorAll('[data-cancel-vapp]').forEach((b) => b.addEventListener('click', () => cancelVapp(b.dataset.cancelVapp)));
   el.querySelectorAll('[data-vapp-for]').forEach((b) => b.addEventListener('click', () => openVappForm(b.dataset.vappFor)));
+  el.querySelectorAll('[data-cancel-vapp]').forEach((b) => b.addEventListener('click', () => cancelVapp(b.dataset.cancelVapp)));
 }
 
-function vappRowHtml(v) {
-  const [cls, label] = VAPP_BADGE[v.status] || ['badge-gray', v.status];
-  const match = hubState.hubMatches.find((m) => m.id === v.matchId);
+function parkingRowHtml(m, canAsk) {
+  const r = m.request;
+  let side = '';
+  let extra = '';
+  if (r) {
+    const [cls, label] = VAPP_BADGE[r.status] || ['badge-gray', r.status];
+    side = `<span class="badge ${cls}">${esc(label)}</span>`;
+    const bits = [r.plateNumber, r.decisionNote].filter(Boolean).map(esc).join(' · ');
+    if (bits) extra += `<span class="row-meta">${bits}</span>`;
+    if (r.status === 'Pending') extra += `<div class="row-full"><button type="button" class="btn btn-ghost btn-sm" data-cancel-vapp="${esc(m.id)}">${ICONS.close}<span>Withdraw request</span></button></div>`;
+  } else if (canAsk && m.window && m.window.state === 'open') {
+    side = `<button type="button" class="btn btn-primary btn-sm" data-vapp-for="${esc(m.id)}">${ICONS.map}<span>Request permit</span></button>`;
+    extra = `<div class="row-full" id="hub-vapp-${esc(m.id)}"></div>`;
+  } else {
+    side = `<span class="badge badge-gray">${esc(m.window && m.window.state === 'upcoming' ? 'Opens soon' : 'Closed')}</span>`;
+  }
   return `<li class="row row-wrap">
-    <span class="row-icon">${ICONS.map}</span>
     <span class="row-main">
-      <span class="row-title">Zone ${esc(v.parkingZoneCode)} · ${esc(match ? hubMatchTitle(match) : v.matchId)}</span>
-      <span class="row-sub">${v.vehiclePlate ? `${esc(v.vehiclePlate)} · ` : ''}<span class="mono">${esc(v.id)}</span>${v.decisionNote ? ` · ${esc(v.decisionNote)}` : ''}</span>
+      <span class="row-title">${esc(m.label)}</span>
+      <span class="row-sub">${esc(m.venue || '')}${m.kickoffAt ? ` · ${esc(matchWhen(m.kickoffAt))}` : ''}</span>
+      ${r ? '' : `<span class="row-meta">${esc(parkingWindowText(m.window))}</span>`}
+      ${r && r.status !== 'Pending' ? '' : (r ? `<span class="row-meta">Sent ${esc(fmtDateTime(r.submittedAt))}</span>` : '')}
     </span>
-    <span class="badge ${cls}">${esc(label)}</span>
-    ${v.status === 'PENDING' ? `<div class="row-full"><button type="button" class="btn btn-ghost btn-sm" data-cancel-vapp="${esc(v.id)}">${ICONS.close}<span>Withdraw</span></button></div>` : ''}
+    ${side}
+    ${extra}
   </li>`;
 }
 
@@ -1145,35 +1171,33 @@ function openVappForm(matchId) {
   const host = document.getElementById('hub-vapp-' + matchId);
   if (!host) return;
   if (host.innerHTML) { host.innerHTML = ''; return; }
+  const P = hubState.parking || {};
+  const f = P.fields || {};
+  const id = esc(matchId);
+  const hint = (mode) => (mode === 'required' ? '' : ' <span class="hint">(optional)</span>');
   host.innerHTML = `<div class="panel">
-    <div class="row2">
-      <div class="field"><label for="vapp-zone-${esc(matchId)}">Parking zone</label>
-        <input class="input mono" id="vapp-zone-${esc(matchId)}" placeholder="e.g. P1"></div>
-      <div class="field"><label for="vapp-plate-${esc(matchId)}">Vehicle plate <span class="hint">(optional)</span></label>
-        <input class="input" id="vapp-plate-${esc(matchId)}" placeholder="Plate number"></div>
-    </div>
-    <div class="field"><label for="vapp-note-${esc(matchId)}">Notes <span class="hint">(optional)</span></label>
-      <textarea class="textarea" id="vapp-note-${esc(matchId)}" placeholder="Anything the parking team should know"></textarea></div>
+    ${f.phone === 'hidden' ? '' : `<div class="field"><label for="vapp-phone-${id}">Phone${hint(f.phone)}</label>
+      <input class="input" id="vapp-phone-${id}" type="tel" autocomplete="tel" value="${esc(P.phone || '')}" placeholder="+966 …"></div>`}
+    ${f.plate === 'hidden' ? '' : `<div class="field"><label for="vapp-plate-${id}">Vehicle plate${hint(f.plate)}</label>
+      <input class="input mono" id="vapp-plate-${id}" maxlength="20" placeholder="Plate number"></div>`}
+    <p class="fine">One request per match. AFC approves or declines it; an approved permit is handed over at the Media Desk.</p>
     <div class="editor-actions">
       <button type="button" class="btn btn-ghost btn-sm" data-vapp-cancel>Cancel</button>
-      <button type="button" class="btn btn-primary btn-sm" data-vapp-send>${ICONS.check}<span>Request permit</span></button>
+      <button type="button" class="btn btn-primary btn-sm" data-vapp-send>${ICONS.check}<span>Send request</span></button>
     </div>
   </div>`;
   host.querySelector('[data-vapp-cancel]').addEventListener('click', () => { host.innerHTML = ''; });
   host.querySelector('[data-vapp-send]').addEventListener('click', () => submitVapp(matchId, host));
-  document.getElementById('vapp-zone-' + matchId).focus();
 }
 
 async function submitVapp(matchId, host) {
   const btn = host.querySelector('[data-vapp-send]');
-  const parkingZoneCode = (document.getElementById('vapp-zone-' + matchId).value || '').trim();
-  const vehiclePlate = (document.getElementById('vapp-plate-' + matchId).value || '').trim();
-  const notes = (document.getElementById('vapp-note-' + matchId).value || '').trim();
-  if (!parkingZoneCode) { toast('Enter a parking zone.', 'error'); return; }
+  const val = (id) => { const i = document.getElementById(id + matchId); return i ? i.value.trim() : ''; };
+  const body = { phone: val('vapp-phone-'), plateNumber: val('vapp-plate-') };
   if (btn) btn.disabled = true;
   try {
-    await API.cpost('/vapps', { matchId, parkingZoneCode, vehiclePlate, notes });
-    toast('Permit requested. The parking team will review it.', 'success');
+    await API.cpost('/me/parking/' + encodeURIComponent(matchId) + '/request', body);
+    toast('Request sent. AFC will review it.', 'success');
     await loadHubParking();
   } catch (e) {
     if (btn) btn.disabled = false;
@@ -1181,54 +1205,35 @@ async function submitVapp(matchId, host) {
   }
 }
 
-async function cancelVapp(id) {
+async function cancelVapp(matchId) {
   if (!confirm('Withdraw this parking permit request?')) return;
   try {
-    await API.cdel('/vapps/' + encodeURIComponent(id));
+    await API.cdel('/me/parking/' + encodeURIComponent(matchId) + '/request');
     toast('Request withdrawn.', 'success');
     await loadHubParking();
   } catch (e) { hubErr(e); }
 }
 
 /* =============================================================================
-   Profile + correction requests
+   Profile — the MEO Desk Portal record, read-only
    ========================================================================== */
 
-// The fields a client may ask to have corrected, in the order they are shown.
-// `photoOnly` fields are not rendered at all for a non-photographer.
-const CORRECTABLE_FIELDS = [
-  { field: 'full_name', label: 'Full name', value: (p) => p.fullName || '' },
-  { field: 'organization', label: 'Organisation', value: (p) => p.organization || '' },
-  { field: 'category', label: 'Category', value: (p) => p.category || '' },
-  { field: 'locker_code', label: 'Locker', value: (p) => (p.locker && p.locker.code) || '' },
-  {
-    field: 'gift_collected',
-    label: 'Welcome gift',
-    value: (p) => (p.giftCollected ? 'Collected' : 'Not collected yet'),
-    choices: [{ v: 'true', label: 'I collected it' }, { v: 'false', label: 'I have not collected it' }],
-  },
-  { field: 'photo_bib_number', label: 'Photo bib', value: (p) => p.photoBibNumber || 'Not issued yet', photoOnly: true, mono: true },
-];
-
-const CORRECTION_BADGE = { PENDING: ['badge-amber', 'Waiting for the desk'], APPROVED: ['badge-green', 'Corrected'], REJECTED: ['badge-red', 'Not changed'] };
-
-function correctableFor(profile) {
-  const photo = canViewPhotoBib(profile);
-  return CORRECTABLE_FIELDS.filter((f) => !f.photoOnly || photo);
-}
-
-function pendingFor(field) {
-  return (hubState.corrections || []).find((c) => c.fieldName === field && c.status === 'PENDING') || null;
-}
+// The client cannot change anything here. The MEO Desk Portal profile is the
+// record; the Hub re-reads it within a minute of any change, and only a Media
+// Operations Desk or the VMM corrects it.
 
 async function loadHubProfile() {
   try {
-    const [prof, corr] = await Promise.all([API.cget('/me/profile'), API.cget('/me/profile/corrections')]);
+    const prof = await API.cget('/me/profile');
     hubState.profile = prof.profile;
-    hubState.corrections = corr.corrections || [];
     ClientAuth.setProfile(prof.profile);
   } catch (e) { hubErr(e); if (hubBody()) hubBody().innerHTML = ''; return; }
   renderHubProfile();
+}
+
+function profileFactHtml(label, value, mono) {
+  return `<li class="row"><span class="row-main"><span class="row-k">${esc(label)}</span>
+    <span class="row-title ${mono ? 'mono' : ''}">${esc(value || '—')}</span></span></li>`;
 }
 
 function renderHubProfile() {
@@ -1237,104 +1242,23 @@ function renderHubProfile() {
   const p = hubState.profile;
   if (!p) { el.innerHTML = emptyHtml('Your accreditation record could not be loaded.'); return; }
 
-  let html = `<h2 class="hub-h">Your record</h2>
-    <p class="hub-lede">If something here is wrong, ask the Media Welcome desk to correct it. One open request per field.</p>
-    <ul class="rows facts">
-      <li class="row"><span class="row-main"><span class="row-k">Email</span><span class="row-title">${esc(p.email || '—')}</span></span></li>
-      <li class="row"><span class="row-main"><span class="row-k">Priority tier</span><span class="row-title">${esc(p.priorityTier == null ? '—' : `Tier ${p.priorityTier}`)}</span></span></li>
-      ${correctableFor(p).map((f) => factRowHtml(f, p)).join('')}
-    </ul>
-    <div id="hub-fix-form"></div>`;
+  const lockers = (p.lockers || []).map((l) => (l.venue ? `${l.code} (${l.venue})` : l.code)).join(', ');
+  const facts = [
+    profileFactHtml('Accreditation number', p.accreditationNumber, true),
+    profileFactHtml('Full name', p.fullName),
+    profileFactHtml('Organisation', p.organization),
+    p.position ? profileFactHtml('Position', p.position) : '',
+    profileFactHtml('Category', p.category),
+    profileFactHtml('Email', p.email),
+    p.phone ? profileFactHtml('Phone', p.phone) : '',
+    profileFactHtml(p.lockers && p.lockers.length > 1 ? 'Lockers' : 'Locker', lockers || 'Not assigned'),
+    profileFactHtml('Welcome gift', p.giftCollected ? 'Collected' : 'Not collected yet'),
+    canViewPhotoBib(p)
+      ? profileFactHtml('Photo bib', p.photoBibNumber ? `${p.photoBibNumber}${p.photoBibVenue ? ` (${p.photoBibVenue})` : ''}` : 'Not issued yet', true)
+      : '',
+  ].join('');
 
-  const list = hubState.corrections || [];
-  if (list.length) {
-    html += `<h2 class="hub-h">${tHtml('me.corrections')}</h2><ul class="rows">${list.map((c) => {
-      const [cls, label] = CORRECTION_BADGE[c.status] || ['badge-gray', c.status];
-      return `<li class="row">
-        <span class="row-main">
-          <span class="row-title">${esc(fieldLabel(c.fieldName))}</span>
-          <span class="row-sub"><s>${esc(c.currentValue || '—')}</s> ${ICONS.arrow} <strong>${esc(c.requestedValue || '—')}</strong></span>
-          <span class="row-meta">${esc(relTime(c.createdAt))}${c.reviewNote ? ` · ${esc(c.reviewNote)}` : ''}</span>
-        </span>
-        <span class="badge ${cls}">${esc(label)}</span>
-      </li>`;
-    }).join('')}</ul>`;
-  }
-  el.innerHTML = html;
-  el.querySelectorAll('[data-fix]').forEach((b) => b.addEventListener('click', () => openCorrectionForm(b.dataset.fix)));
-  if (hubState.openForm) renderCorrectionForm(hubState.openForm);
-}
-
-function factRowHtml(f, p) {
-  const pending = pendingFor(f.field);
-  return `<li class="row">
-    <span class="row-main"><span class="row-k">${esc(f.label)}</span>
-      <span class="row-title ${f.mono ? 'mono' : ''}">${esc(f.value(p) || '—')}</span></span>
-    ${pending
-      ? `<span class="badge badge-amber" title="Sent ${esc(fmtDateTime(pending.createdAt))}"><span class="dot"></span>Correction pending</span>`
-      : `<button type="button" class="btn btn-ghost btn-sm" data-fix="${esc(f.field)}" aria-label="Correct ${esc(f.label)}">${ICONS.edit}<span>Correct</span></button>`}
-  </li>`;
-}
-
-function openCorrectionForm(field) {
-  // Guard the click as well as the render: a stale button from before another
-  // device filed a request would otherwise reach the server and 409.
-  if (pendingFor(field)) { toast('There is already a request open for that field.', 'error'); return; }
-  hubState.openForm = field;
-  renderCorrectionForm(field);
-}
-
-function renderCorrectionForm(field) {
-  const host = document.getElementById('hub-fix-form');
-  if (!host) return;
-  const p = hubState.profile || {};
-  const f = correctableFor(p).find((x) => x.field === field);
-  if (!f) { host.innerHTML = ''; hubState.openForm = null; return; }
-  const input = f.choices
-    ? `<select class="select" id="fix-value">${f.choices.map((c) => `<option value="${esc(c.v)}">${esc(c.label)}</option>`).join('')}</select>`
-    : `<input class="input" id="fix-value" value="" placeholder="As it should read">`;
-  host.innerHTML = `<div class="panel">
-    <h3 class="panel-h">${tHtml('me.requestFix')}: ${esc(f.label)}</h3>
-    <div class="field"><span class="label">Now</span><div class="field-static">${esc(f.value(p) || '—')}</div></div>
-    <div class="field"><label for="fix-value">Should be</label>${input}</div>
-    <div class="field"><label for="fix-reason">Reason <span class="hint">(optional, helps the desk decide)</span></label>
-      <textarea class="textarea" id="fix-reason" placeholder="e.g. my agency changed its name"></textarea></div>
-    <div class="editor-actions">
-      <button type="button" class="btn btn-ghost btn-sm" id="fix-cancel">Cancel</button>
-      <button type="button" class="btn btn-primary btn-sm" id="fix-send">${ICONS.check}<span>Send request</span></button>
-    </div>
-  </div>`;
-  host.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  document.getElementById('fix-cancel').addEventListener('click', () => { hubState.openForm = null; host.innerHTML = ''; });
-  document.getElementById('fix-send').addEventListener('click', () => submitCorrection(field));
-  const v = document.getElementById('fix-value');
-  if (v && v.focus) v.focus();
-}
-
-async function submitCorrection(field) {
-  const btn = document.getElementById('fix-send');
-  const requestedValue = (document.getElementById('fix-value').value || '').trim();
-  const reason = (document.getElementById('fix-reason').value || '').trim();
-  if (!requestedValue) { toast('Enter the corrected value.', 'error'); return; }
-  if (btn) btn.disabled = true;
-  try {
-    await API.cpost('/me/profile/corrections', { fieldName: field, requestedValue, reason });
-    hubState.openForm = null;
-    toast('Request sent to the Media Welcome desk.', 'success');
-    await loadHubProfile();
-  } catch (e) {
-    if (btn) btn.disabled = false;
-    if (e && e.code === 'CORRECTION_ALREADY_PENDING') {
-      toast('A request for that field is already open.', 'error');
-      hubState.openForm = null;
-      await loadHubProfile();
-      return;
-    }
-    hubErr(e);
-  }
-}
-
-function fieldLabel(fieldName) {
-  const f = CORRECTABLE_FIELDS.find((x) => x.field === fieldName);
-  return f ? f.label : String(fieldName || '').replace(/_/g, ' ');
+  el.innerHTML = `<h2 class="hub-h">Your record</h2>
+    <ul class="rows facts">${facts}</ul>
+    <p class="hub-help">${ICONS.info}<span>This is your MEO accreditation record. If anything is wrong, visit a Media Operations Desk or speak to your Venue Media Manager (VMM); changes they make show here automatically.</span></p>`;
 }

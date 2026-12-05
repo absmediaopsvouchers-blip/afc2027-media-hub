@@ -528,9 +528,7 @@ const UI_STRINGS = {
   'me.tab.tickets':   { en: 'Tickets',           ar: 'التذاكر' },
   'me.tab.parking':   { en: 'Parking',           ar: 'الركن' },
   'me.tab.profile':   { en: 'Profile',           ar: 'الملف' },
-  'me.corrections':   { en: 'Correction requests', ar: 'طلبات التصحيح' },
-  'me.requestFix':    { en: 'Request a correction', ar: 'طلب تصحيح' },
-  'me.vapps':         { en: 'My parking permits', ar: 'تصاريح الركن' },
+  'me.vapps':         { en: 'Stadium parking',    ar: 'تصاريح الركن' },
   'tickets.mine':     { en: 'Your tickets',      ar: 'تذاكرك' },
   'tickets.matches':  { en: 'Upcoming matches',  ar: 'المباريات القادمة' },
   'tickets.request':  { en: 'Send request',      ar: 'إرسال الطلب' },
@@ -545,7 +543,7 @@ const UI_STRING_GROUPS = [
   { label: 'News & media', keys: ['news.title', 'news.sub', 'news.empty'] },
   { label: 'Transport', keys: ['transport.title', 'transport.sub', 'transport.stadium', 'transport.training', 'transport.empty', 'transport.departures', 'transport.remind', 'transport.reminding', 'transport.status.ON_TIME', 'transport.status.DELAYED', 'transport.status.CANCELLED', 'transport.status.SUSPENDED'] },
   { label: 'Training sessions', keys: ['training.title', 'training.empty', 'training.access.OPEN_MEDIA', 'training.access.FIRST_15_MIN', 'training.access.MIXED_ZONE', 'training.access.CLOSED'] },
-  { label: 'My Hub', keys: ['me.title', 'me.login.title', 'me.login.sub', 'meals.email.label', 'me.acr.label', 'me.signin', 'me.signout', 'me.tab.meals', 'me.tab.tickets', 'me.tab.parking', 'me.tab.profile', 'me.corrections', 'me.requestFix', 'me.vapps'] },
+  { label: 'My Hub', keys: ['me.title', 'me.login.title', 'me.login.sub', 'meals.email.label', 'me.acr.label', 'me.signin', 'me.signout', 'me.tab.meals', 'me.tab.tickets', 'me.tab.parking', 'me.tab.profile', 'me.vapps'] },
 ];
 
 /** The admin-chosen second language code ('' = bilingual display off). */

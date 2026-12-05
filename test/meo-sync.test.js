@@ -1,15 +1,13 @@
 'use strict';
 
 /**
- * The MEO roster is the source of truth for who a client IS. The Media Hub is
- * the source of truth for what a client HAS been given: priority tier, locker,
- * welcome gift, photo bib number. MEO knows nothing about those.
+ * The MEO Desk Portal profile is the client's whole record. Since 2026-12-05
+ * the Hub owns no profile fields: name, category, agency, locker, welcome gift
+ * and photo bib are all copied from MEO on every sync, and only a Media
+ * Operations Desk or the VMM changes them (in the portal).
  *
- * profileFieldsFromMeoClient is where that split is enforced, and it has to be,
- * because upsertClientProfile writes every column it is handed — a field left
- * out of this payload is not "unchanged", it is reset to its default. So a
- * routine re-sync at login would quietly wipe an admin's tier assignment and a
- * client's locker code unless this function carries them through.
+ * The one column the Hub still carries through is the retired priority tier:
+ * upsertClientProfile writes whole rows, so it is passed along unchanged.
  *
  * Pure: no Firestore, no service account, so it runs in the normal suite.
  */
@@ -17,7 +15,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { profileFieldsFromMeoClient } = require('../src/meo-auth');
+const { profileFieldsFromMeoClient, lockersFromMeo } = require('../src/meo-auth');
 
 /** A roster record as lookupClientByAccreditation returns one. */
 const ROSTER = {
@@ -27,10 +25,10 @@ const ROSTER = {
   name: 'A Reporter',
   role: 'MMC',
   agencyName: 'Example Wire',
-  raw: { email: 'Reporter@Example.TEST', name: 'A Reporter', role: 'MMC', extra: 'ignored' },
+  raw: { email: 'Reporter@Example.TEST', name: 'A Reporter', role: 'MMC', phone: '+966 5', extra: 'ignored', logs: [{ a: 1 }] },
 };
 
-test('a first sync seeds the Hub-owned fields at their defaults', () => {
+test('a first sync copies identity and finds nothing issued yet', () => {
   const p = profileFieldsFromMeoClient(ROSTER, null);
 
   assert.equal(p.accreditationNumber, 'ACR-001');
@@ -39,7 +37,6 @@ test('a first sync seeds the Hub-owned fields at their defaults', () => {
   assert.equal(p.category, 'MMC', 'the MEO role is the Hub category');
   assert.equal(p.organization, 'Example Wire', 'the MEO agency is the Hub organization');
 
-  // Lowest priority until an admin says otherwise; nothing issued yet.
   assert.equal(p.priorityTier, 99);
   assert.equal(p.lockerCode, null);
   assert.equal(p.lockerVenueId, null);
@@ -49,44 +46,45 @@ test('a first sync seeds the Hub-owned fields at their defaults', () => {
   assert.equal(p.isPhotographer, false);
 
   assert.ok(p.meoSyncedAt, 'the sync is timestamped');
-  assert.deepEqual(p.rawMeoPayload, ROSTER.raw, 'the roster document is stored verbatim');
+  assert.deepEqual(p.rawMeoPayload, { email: 'Reporter@Example.TEST', name: 'A Reporter', role: 'MMC', phone: '+966 5' },
+    'only the fields My Hub shows are kept; desk logs and unknown fields stay in MEO');
 });
 
-test('a re-sync refreshes identity and leaves the Hub-owned fields alone', () => {
-  // What an admin and a correction request have built up over the tournament.
+test('a re-sync takes everything from MEO, locker, gift and bib included', () => {
   const stored = {
-    accreditationNumber: 'ACR-001',
-    email: 'reporter@example.test',
-    fullName: 'A Reporter',
-    organization: 'Example Wire',
-    category: 'MMC',
-    priorityTier: 1,
-    isPhotographer: false,
-    lockerCode: 'L-42',
-    lockerVenueId: 'loc-1',
-    giftCollected: true,
-    giftCollectedAt: '2027-01-10T08:00:00.000Z',
-    photoBibNumber: '11',
+    accreditationNumber: 'ACR-001', email: 'reporter@example.test', fullName: 'A Reporter',
+    organization: 'Example Wire', category: 'MMC', priorityTier: 1, isPhotographer: false,
+    lockerCode: 'L-42', lockerVenueId: 'loc-1',
+    giftCollected: true, giftCollectedAt: '2027-01-10T08:00:00.000Z', photoBibNumber: '11',
   };
+  const raw = { ...ROSTER.raw, role: 'PHO', lockers: { KAS: 'K-7', MMC: 'M-3' }, giftReceived: true, photoBib: ' 27 ' };
+  const p = profileFieldsFromMeoClient({ ...ROSTER, agencyName: 'Example Wire Service', role: 'PHO', raw }, stored);
 
-  // The desk has corrected the agency name and the role since.
-  const p = profileFieldsFromMeoClient(
-    { ...ROSTER, agencyName: 'Example Wire Service', role: 'PHOTO' },
-    stored
-  );
-
-  // MEO wins on identity.
   assert.equal(p.organization, 'Example Wire Service');
-  assert.equal(p.category, 'PHOTO');
-
-  // The Hub wins on everything it owns. This is the assertion that matters: if
-  // any of these came back as a default, a login would undo an admin's work.
-  assert.equal(p.priorityTier, 1, 'the tier an admin assigned survives');
-  assert.equal(p.lockerCode, 'L-42');
-  assert.equal(p.lockerVenueId, 'loc-1');
+  assert.equal(p.category, 'PHO');
+  assert.equal(p.lockerCode, 'M-3', 'the MMC locker is the main one');
+  assert.equal(p.lockerVenueId, 'MMC');
   assert.equal(p.giftCollected, true);
-  assert.equal(p.giftCollectedAt, '2027-01-10T08:00:00.000Z');
-  assert.equal(p.photoBibNumber, '11');
+  assert.equal(p.giftCollectedAt, '2027-01-10T08:00:00.000Z', 'the first time it was seen stays');
+  assert.equal(p.photoBibNumber, '27');
+  assert.equal(p.priorityTier, 1, 'the retired column is carried through, not reset');
+});
+
+test('a desk clearing the locker, gift or bib in MEO clears it in the Hub', () => {
+  const stored = { lockerCode: 'L-42', lockerVenueId: 'MMC', giftCollected: true, giftCollectedAt: 'x', photoBibNumber: '11' };
+  const p = profileFieldsFromMeoClient(ROSTER, stored);
+  assert.equal(p.lockerCode, null);
+  assert.equal(p.giftCollected, false);
+  assert.equal(p.giftCollectedAt, null);
+  assert.equal(p.photoBibNumber, null);
+});
+
+test('lockers: the per-venue map plus the legacy MMC number', () => {
+  assert.deepEqual(lockersFromMeo({ lockerNumber: '12', lockers: { KAS: 'K-1', PAF: ' ' } }),
+    [{ venue: 'MMC', code: '12' }, { venue: 'KAS', code: 'K-1' }]);
+  assert.deepEqual(lockersFromMeo({ lockerNumber: '12', lockers: { MMC: 'M-9' } }), [{ venue: 'MMC', code: 'M-9' }],
+    'the map wins over the legacy field');
+  assert.deepEqual(lockersFromMeo(null), []);
 });
 
 test('tier 0 survives a re-sync, where a falsy check would have reset it', () => {
@@ -95,21 +93,15 @@ test('tier 0 survives a re-sync, where a falsy check would have reset it', () =>
   assert.equal(p.priorityTier, 0);
 });
 
-test('the photographer flag is taken from MEO only when MEO states it', () => {
-  // No flag in the roster: keep what is stored, and let rules.js fall back to
-  // sniffing the category.
-  assert.equal(profileFieldsFromMeoClient(ROSTER, { isPhotographer: true }).isPhotographer, true);
-  assert.equal(profileFieldsFromMeoClient(ROSTER, { isPhotographer: false }).isPhotographer, false);
+test('the photographer flag: MEO’s explicit flag, else the MEO category', () => {
+  // No flag in the roster: the category decides, whatever was stored before.
+  assert.equal(profileFieldsFromMeoClient(ROSTER, { isPhotographer: true }).isPhotographer, false);
+  assert.equal(profileFieldsFromMeoClient({ ...ROSTER, role: 'PHO' }, null).isPhotographer, true);
+  assert.equal(profileFieldsFromMeoClient({ ...ROSTER, role: 'PHOTO' }, { isPhotographer: false }).isPhotographer, true);
 
   // An explicit flag wins either way, false included.
-  assert.equal(
-    profileFieldsFromMeoClient({ ...ROSTER, isPhotographer: true }, { isPhotographer: false }).isPhotographer,
-    true
-  );
-  assert.equal(
-    profileFieldsFromMeoClient({ ...ROSTER, isPhotographer: false }, { isPhotographer: true }).isPhotographer,
-    false
-  );
+  assert.equal(profileFieldsFromMeoClient({ ...ROSTER, isPhotographer: true }, null).isPhotographer, true);
+  assert.equal(profileFieldsFromMeoClient({ ...ROSTER, role: 'PHO', isPhotographer: false }, null).isPhotographer, false);
 });
 
 test('a roster record with nothing but an accreditation number is still usable', () => {

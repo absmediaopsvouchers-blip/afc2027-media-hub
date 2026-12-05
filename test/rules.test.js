@@ -135,7 +135,7 @@ test('sanitize: locker is null without a code, nested when present', () => {
   );
 });
 
-test('sanitize: reads snake_case rows and defaults a missing tier to 99', () => {
+test('sanitize: reads snake_case rows and never exposes a tier', () => {
   const out = sanitizeClientProfileForResponse({
     accreditation_number: 'ACR-9',
     email: 'x@example.com',
@@ -151,7 +151,7 @@ test('sanitize: reads snake_case rows and defaults a missing tier to 99', () => 
   assert.equal(out.photoBibNumber, 'BIB-9');
   assert.equal(out.giftCollected, true);
   assert.deepEqual(out.locker, { code: 'L-1', venueId: 'LOC-2' });
-  assert.equal(out.priorityTier, 99);
+  assert.equal('priorityTier' in out, false);
 });
 
 test('sanitize: null profile yields null', () => {

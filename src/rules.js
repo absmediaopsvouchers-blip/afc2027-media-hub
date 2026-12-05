@@ -181,20 +181,34 @@ function sanitizeClientProfileForResponse(profile) {
   if (!profile) return null;
   const isPhoto = canClientViewPhotoBib(profile);
   const lockerCode = pick(profile, 'lockerCode', 'locker_code');
+  // The MEO profile as last synced: position, phone and every locker (one per
+  // venue) live only there.
+  const meo = pick(profile, 'rawMeoPayload', 'raw_meo_payload') || {};
+  const text = (v) => (typeof v === 'string' ? v.trim() : '');
+  const lockers = [];
+  if (meo.lockers && typeof meo.lockers === 'object') {
+    for (const [venue, code] of Object.entries(meo.lockers)) if (text(code)) lockers.push({ venue, code: text(code) });
+  }
+  if (text(meo.lockerNumber) && !lockers.some((l) => l.venue === 'MMC')) lockers.unshift({ venue: 'MMC', code: text(meo.lockerNumber) });
+  if (!lockers.length && lockerCode) lockers.push({ venue: pick(profile, 'lockerVenueId', 'locker_venue_id') || '', code: lockerCode });
+  // No priority tier: it is not part of a client's profile any more.
   return {
     accreditationNumber: pick(profile, 'accreditationNumber', 'accreditation_number'),
     email: profile.email,
     fullName: pick(profile, 'fullName', 'full_name') || '',
     organization: profile.organization || '',
     category: profile.category || '',
-    priorityTier: num(pick(profile, 'priorityTier', 'priority_tier'), DEFAULT_PRIORITY_TIER),
+    position: text(meo.position),
+    phone: text(meo.phone),
     isPhotographer: isPhoto,
     locker: lockerCode
       ? { code: lockerCode, venueId: pick(profile, 'lockerVenueId', 'locker_venue_id') || null }
       : null,
+    lockers,
     giftCollected: Boolean(pick(profile, 'giftCollected', 'gift_collected')),
     giftCollectedAt: pick(profile, 'giftCollectedAt', 'gift_collected_at') || null,
     photoBibNumber: isPhoto ? pick(profile, 'photoBibNumber', 'photo_bib_number') || null : null,
+    photoBibVenue: isPhoto ? text(meo.photoBibVenue) || null : null,
     meoSyncedAt: pick(profile, 'meoSyncedAt', 'meo_synced_at') || null,
   };
 }

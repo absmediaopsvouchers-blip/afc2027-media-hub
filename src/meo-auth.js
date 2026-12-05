@@ -154,24 +154,47 @@ async function lookupClientByAccreditation(id) {
 const DEFAULT_PRIORITY_TIER = 99;
 
 /**
+ * The client's lockers from a MEO profile: one per venue in `lockers`
+ * ({ MMC: 'P004', KAS: 'M012' }), with the older single `lockerNumber` read
+ * as the MMC locker — the same back-compat the portal's lib/lockers.js uses.
+ */
+function lockersFromMeo(raw) {
+  const r = raw || {};
+  const out = [];
+  const map = r.lockers && typeof r.lockers === 'object' ? r.lockers : {};
+  for (const [venue, code] of Object.entries(map)) {
+    if (code && String(code).trim()) out.push({ venue, code: String(code).trim() });
+  }
+  const legacy = String(r.lockerNumber || '').trim();
+  if (legacy && !out.some((l) => l.venue === 'MMC')) out.unshift({ venue: 'MMC', code: legacy });
+  return out;
+}
+
+// The MEO profile fields the Hub keeps a copy of. Photos, badges and the desk
+// logs (vouchers, metro, VAPPs) stay in MEO: the copy is rewritten on every
+// refresh, so it is kept to what My Hub shows.
+const MEO_KEPT_FIELDS = ['name', 'agencyName', 'position', 'role', 'phone', 'email', 'country',
+  'lockers', 'lockerNumber', 'giftReceived', 'photoBib', 'photoBibVenue', 'isPhotographer', 'originVenue'];
+
+function keptMeoFields(raw) {
+  const out = {};
+  for (const k of MEO_KEPT_FIELDS) if (raw && raw[k] !== undefined) out[k] = raw[k];
+  return out;
+}
+
+/**
  * Map a MEO roster record onto the `client_profiles` columns for an upsert.
  *
- * The split of ownership matters, and it is the whole point of this function:
+ * The MEO Desk Portal profile is the client's record, all of it. Since
+ * 2026-12-05 the Hub keeps no fields of its own and takes no correction
+ * requests: name, category, agency, locker, welcome gift and photo bib are
+ * copied from MEO on every sync, and only a Media Operations Desk or the VMM
+ * changes them, in the portal. The sync runs at sign-in and again whenever a
+ * signed-in client uses the Hub (see refreshClientFromMeo in routes.js), so a
+ * desk's change shows up within a minute.
  *
- *   MEO Desk Portal owns the identity fields. `name`, `role` and `agencyName`
- *   come from the roster on every sync and overwrite whatever is stored, so a
- *   correction made at the MEO desk flows through on the client's next login.
- *
- *   The Media Hub owns the operational fields: priority tier, locker, gift
- *   collection and photo bib number. MEO does not know about them. They are
- *   seeded on first sync (tier 99 = lowest priority, the rest empty) and then
- *   left alone, because an admin or an approved correction request is what
- *   changes them. Carrying them through unchanged is what stops a routine
- *   re-sync from wiping an admin's work: upsertClientProfile writes every
- *   column it is given, so anything omitted here would be reset to its default.
- *
- * `isPhotographer` is set only when the roster states it explicitly; otherwise
- * the stored value is kept, and rules.js falls back to sniffing the category.
+ * `priorityTier` is no longer shown to anyone; the stored column keeps its
+ * value only because the store writes whole rows.
  *
  * Pure: no Firestore call, so it can be unit-tested without a service account.
  *
@@ -182,28 +205,34 @@ const DEFAULT_PRIORITY_TIER = 99;
 function profileFieldsFromMeoClient(meoClient, existing) {
   const m = meoClient || {};
   const e = existing || {};
-  const explicitPhoto = typeof m.isPhotographer === 'boolean' ? m.isPhotographer : null;
+  const raw = m.raw || m;
+  const explicitPhoto = typeof raw.isPhotographer === 'boolean' ? raw.isPhotographer
+    : (typeof m.isPhotographer === 'boolean' ? m.isPhotographer : null);
+  const lockers = lockersFromMeo(raw);
+  const main = lockers.find((l) => l.venue === 'MMC') || lockers[0] || null;
+  const gift = raw.giftReceived === true;
 
   return {
     accreditationNumber: String(m.accreditationNumber || '').trim(),
     email: String(m.email || e.email || '').trim().toLowerCase(),
 
-    // --- owned by MEO: refreshed on every sync
+    // --- all owned by MEO: refreshed on every sync
     fullName: m.name || '',
     category: m.role || '',
     organization: m.agencyName || '',
+    // No explicit flag in MEO: the category decides (PHO / PHOTO), never a stale local value.
+    isPhotographer: explicitPhoto === null ? /^PHO/i.test(String(m.role || raw.role || '').trim()) : explicitPhoto,
+    lockerCode: main ? main.code : null,
+    lockerVenueId: main ? main.venue : null,
+    giftCollected: gift,
+    giftCollectedAt: gift ? (e.giftCollectedAt || new Date().toISOString()) : null,
+    photoBibNumber: String(raw.photoBib || '').trim() || null,
 
-    // --- owned by the Media Hub: seeded once, then carried through untouched
+    // --- not shown any more; kept so the whole-row upsert leaves it as it was
     priorityTier: e.priorityTier == null ? DEFAULT_PRIORITY_TIER : Number(e.priorityTier),
-    isPhotographer: explicitPhoto === null ? e.isPhotographer === true : explicitPhoto,
-    lockerCode: e.lockerCode || null,
-    lockerVenueId: e.lockerVenueId || null,
-    giftCollected: e.giftCollected === true,
-    giftCollectedAt: e.giftCollectedAt || null,
-    photoBibNumber: e.photoBibNumber || null,
 
     meoSyncedAt: new Date().toISOString(),
-    rawMeoPayload: m.raw || m,
+    rawMeoPayload: keptMeoFields(raw),
   };
 }
 
@@ -215,4 +244,5 @@ module.exports = {
   lookupClientByEmail,
   lookupClientByAccreditation,
   profileFieldsFromMeoClient,
+  lockersFromMeo,
 };

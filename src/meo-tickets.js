@@ -22,7 +22,6 @@
  * request is made here instead.
  */
 
-const meoAuth = require('./meo-auth');
 
 // The mirrored ES modules, loaded once. Dynamic import keeps this file plain
 // CommonJS on Node 20 (the production image).
@@ -55,11 +54,12 @@ async function layoutFor(venueCode) {
 
 // ---- the Firestore handle ----------------------------------------------------
 
-let injectedDb = null;
+// Shared with the parking and profile modules (src/meo-db.js).
+const meoDb = require('./meo-db');
 /** Tests and the local fake-MEO launcher hand in a stand-in database. */
-function __setDbForTests(db) { injectedDb = db; }
-function db() { return injectedDb || meoAuth.firestore || null; }
-function connected() { return !!db(); }
+function __setDbForTests(db) { meoDb.__setDbForTests(db); }
+function db() { return meoDb.db(); }
+function connected() { return meoDb.connected(); }
 
 class TicketError extends Error {
   constructor(status, code, message) {

@@ -30,29 +30,13 @@
  *
  *   CLIENT HUB  (require x-client-token header — issued by /api/auth/login)
  *     GET    /api/me/profile                own profile (photo bib redacted for non-photographers)
- *     GET·POST /api/me/profile/corrections  own correction requests
- *     GET    /api/matches                   match list (optional ?date / ?venueId)
- *     GET    /api/matches/:id/inventory     spots for a match, with remaining capacity
- *     GET·POST /api/bookings                own tribune / pitch-photo bookings
- *     DELETE /api/bookings/:id              cancel own booking
- *     GET·POST /api/vapps                   own match parking permits
- *     DELETE /api/vapps/:id                 cancel own pending VAPP
- *
- *   MEDIA WELCOME DESK  (staff token / volunteer key)
- *     GET·POST /api/desk/profile/corrections  raise a correction for a client
+ *     GET·POST·DEL /api/me/tickets…          match tickets (MT / PPP, into MEO ticketRequests)
+ *     GET      /api/me/parking               stadium parking (VAPP) matches + my requests
+ *     POST·DEL /api/me/parking/:id/request   file / withdraw a request (into MEO vappRequests)
  *
  *   ADMIN  (require x-admin-key header) — full access
- *     GET·PUT /api/admin/client-profiles/:acr          read / set the Hub-owned profile fields
- *     GET·POST /api/admin/matches                      match manager
- *     PUT    /api/admin/matches/:id
- *     GET·POST /api/admin/matches/:id/inventory        seating / photo position manager
- *     PUT    /api/admin/inventory/:id
- *     GET    /api/admin/bookings                       every booking (optional ?matchId / ?inventoryType)
- *     GET    /api/admin/vapps                          every VAPP (optional ?matchId / ?status)
- *     POST   /api/admin/vapps/:id/decision             approve / reject a VAPP
- *     PUT    /api/admin/vapps/quotas                   set a match + zone parking quota
- *     GET    /api/admin/profile/corrections            review queue
- *     POST   /api/admin/profile/corrections/:id/decision  approve / reject
+ *     GET·PUT /api/admin/client-profiles/:acr          read a profile (synced from MEO); PUT only
+ *                                                     without MEO (local setups)
  *     POST   /api/admin/login               validate a key, returns its role
  *     GET    /api/analytics                 dashboard metrics + live feed
  *     GET    /api/admin/client-profile      one client's full meal history (generated vs consumed)
@@ -83,23 +67,17 @@ const store = require('./store');
 const push = require('./push');
 const meoAuth = require('./meo-auth');
 const meoTickets = require('./meo-tickets');
+const meoVapps = require('./meo-vapps');
+const meoDb = require('./meo-db');
 const {
   allowedMeals,
   checkEligibility,
   STATUS,
   LOCATION_TYPES,
   DEFAULT_PRIORITY_TIER,
-  INVENTORY_TYPES,
-  MATCH_BOOKING_STATUSES,
   TRAINING_ACCESS_TYPES,
-  // Client Hub policy — every booking / VAPP / correction decision lives in
-  // rules.js so it stays pure and unit-testable; the handlers below only
-  // gather the inputs and translate the verdict into a response.
-  canClientViewPhotoBib,
+  // What a client is shown of their own profile (rules.js keeps it pure).
   sanitizeClientProfileForResponse,
-  isProfileFieldCorrectionAllowed,
-  evaluateTribuneOrPppBooking,
-  evaluateVappRequest,
 } = require('./rules');
 const { eventTimezone, todayInTz } = require('./time');
 const { buildVoucherWorkbook } = require('./xlsx-export');
@@ -1280,40 +1258,9 @@ function newClientToken() {
   return 'cl_' + crypto.randomBytes(24).toString('hex');
 }
 
-// Storage-layer codes that mean "you lost a race", mapped to what the client
-// should read. The partial unique indexes are the final arbiter under
-// concurrency, so a rules check can pass and the insert still lose.
-const STORE_CONFLICT_MESSAGES = {
-  SPOT_FULL: 'That position was just taken. Please pick another.',
-  ALREADY_BOOKED: 'You already hold a confirmed booking of this type for this match.',
-  VAPP_ALREADY_ACTIVE: 'You already have an active VAPP request for this match.',
-  CORRECTION_ALREADY_PENDING: 'You already have a pending request for that field.',
-};
-
 /**
- * Current stored value of a correctable profile field, for the `currentValue`
- * snapshot on a correction request. Keyed by the snake_case column name the
- * request carries, which is what decideProfileCorrectionRequest writes back.
- */
-function currentProfileFieldValue(profile, fieldName) {
-  const p = profile || {};
-  switch (fieldName) {
-    case 'full_name': return p.fullName || '';
-    case 'organization': return p.organization || '';
-    case 'category': return p.category || '';
-    case 'locker_code': return p.lockerCode || '';
-    case 'gift_collected': return p.giftCollected === true ? 'true' : 'false';
-    case 'photo_bib_number': return p.photoBibNumber || '';
-    default: return null;
-  }
-}
-
-/**
- * Mirror a MEO roster record into client_profiles.
- *
- * MEO owns identity (name, role, agency); the Hub owns priority tier, locker,
- * gift and photo bib — see profileFieldsFromMeoClient for why that split is
- * enforced in one place.
+ * Mirror a MEO roster record into client_profiles. MEO owns every field the
+ * client sees (see profileFieldsFromMeoClient).
  *
  * @returns {{ok: true, profile}|{ok: false, conflict}} a conflict means the
  *          address already belongs to another accreditation, which only an
@@ -1336,12 +1283,50 @@ async function syncProfileFromMeo(meoClient) {
   }
 }
 
+// How stale a signed-in client's copy of their MEO profile may get before the
+// next request re-reads it.
+const MEO_PROFILE_REFRESH_MS = 60 * 1000;
+
+/**
+ * Keep a signed-in client's profile in step with the MEO Desk Portal without
+ * waiting for the next sign-in: when the stored copy is over a minute old, read
+ * clients/{acr} again and re-sync it. A desk's correction in the portal so
+ * shows in My Hub within a minute.
+ *
+ * @returns {{profile}|{gone: true}} gone = MEO no longer has the record, so the
+ *          accreditation is no longer active. If MEO cannot be reached the
+ *          stored copy is used, rather than locking everyone out.
+ */
+async function refreshClientFromMeo(profile) {
+  if (!meoDb.connected()) return { profile };
+  const last = Date.parse(profile.meoSyncedAt || '') || 0;
+  if (Date.now() - last < MEO_PROFILE_REFRESH_MS) return { profile };
+  let snap;
+  try {
+    snap = await meoDb.db().collection('clients').doc(profile.accreditationNumber).get();
+  } catch (err) {
+    console.error('[meo-sync] profile refresh failed:', err.message);
+    return { profile };
+  }
+  if (!snap.exists) return { gone: true };
+  const data = snap.data() || {};
+  const synced = await syncProfileFromMeo({
+    accreditationNumber: profile.accreditationNumber,
+    email: String(data.email || '').trim().toLowerCase(),
+    name: data.name || '',
+    role: data.role || '',
+    agencyName: data.agencyName || '',
+    raw: data,
+  });
+  return { profile: synced.ok ? synced.profile : profile };
+}
+
 /**
  * Gate every client-scoped endpoint behind a session issued by /api/auth/login.
  *
  * Deliberately re-reads the profile on each request rather than trusting what
- * was true at login: priority tier decides what a client may book, and a tier
- * correction or a de-accreditation has to bite at once.
+ * was true at login, and refreshes it from MEO when it is over a minute old: a
+ * desk's correction or a de-accreditation in the portal has to bite at once.
  *
  * The session also pins the email it was issued for. If MEO later moves that
  * address to a different accreditation, the stored profile's email no longer
@@ -1363,10 +1348,12 @@ async function requireClient(req, res, next) {
   if (!session || (session.expiresAt || '') <= new Date().toISOString()) {
     return res.status(401).json({ code: 'CLIENT_SESSION_EXPIRED', error: 'Your session has expired. Please sign in again.' });
   }
-  const profile = await store.getClientProfileByAcr(session.accreditationNumber);
-  if (!profile) {
+  const stored = await store.getClientProfileByAcr(session.accreditationNumber);
+  const fresh = stored ? await refreshClientFromMeo(stored) : { gone: true };
+  if (fresh.gone) {
     return res.status(401).json({ code: 'CLIENT_PROFILE_MISSING', error: 'Your accreditation is no longer active. Please visit the Media Welcome desk.' });
   }
+  const profile = fresh.profile;
   if (session.email && profile.email && session.email !== profile.email) {
     return res.status(401).json({ code: 'CLIENT_SESSION_STALE', error: 'Your accreditation details have changed. Please sign in again.' });
   }
@@ -1441,329 +1428,71 @@ router.delete('/me/tickets/:matchId/request', requireClient, clientWriteLimiter,
   res.json({ ok: true });
 }));
 
-router.get('/me/profile/corrections', requireClient, wrap(async (req, res) => {
-  const list = await store.listProfileCorrectionRequests({
-    accreditationNumber: req.client.accreditationNumber,
+// ---- my parking permits (stadium VAPP, via the MEO Desk Portal) ---------------
+// Requests land in MEO's own queue (vappRequests, source 'hub'), next to the
+// ones from its QR request page; AFC decides them in the Central Dashboard and
+// MEO managers may decide them in the portal. See src/meo-vapps.js.
+
+function parkingRoute(fn) {
+  return wrap(async (req, res) => {
+    try {
+      await fn(req, res);
+    } catch (err) {
+      if (err instanceof meoVapps.VappError) {
+        return res.status(err.status).json({ code: err.code, error: err.message });
+      }
+      console.error('[meo-vapps]', err.message);
+      return res.status(503).json({ code: 'MEO_OFFLINE', error: 'Could not reach the Media Desk system right now. Please try again.' });
+    }
   });
-  res.json({ corrections: list });
+}
+
+router.get('/me/parking', requireClient, parkingRoute(async (req, res) => {
+  res.json(await meoVapps.listForClient(req.client));
 }));
 
-router.post('/me/profile/corrections', requireClient, clientWriteLimiter, wrap(async (req, res) => {
-  const fieldName = String(req.body.fieldName || '').trim();
-  const requestedValue = String(req.body.requestedValue == null ? '' : req.body.requestedValue).trim();
-  const reason = String(req.body.reason || '').trim().slice(0, 500);
-
-  const allowed = isProfileFieldCorrectionAllowed(fieldName, req.client);
-  if (!allowed.ok) return res.status(allowed.status).json({ code: allowed.code, error: allowed.error });
-  if (!requestedValue) {
-    return res.status(400).json({ code: 'VALUE_REQUIRED', error: 'Please enter the corrected value.' });
-  }
-
-  try {
-    const created = await store.createProfileCorrectionRequest({
-      accreditationNumber: req.client.accreditationNumber,
-      email: req.client.email,
-      fieldName,
-      currentValue: currentProfileFieldValue(req.client, fieldName),
-      requestedValue,
-      reason,
-      submittedByRole: 'client',
-      submittedByActor: req.client.accreditationNumber,
-    });
-    res.status(201).json({ correction: created });
-  } catch (err) {
-    if (STORE_CONFLICT_MESSAGES[err.code]) {
-      return res.status(409).json({ code: err.code, error: STORE_CONFLICT_MESSAGES[err.code] });
-    }
-    throw err;
-  }
-}));
-
-// ---- matches and inventory (read-only; what a booking is chosen from) -------
-
-router.get('/matches', requireClient, wrap(async (req, res) => {
-  const filter = {};
-  if (req.query.date) filter.date = String(req.query.date).trim();
-  if (req.query.venueId) filter.venueId = String(req.query.venueId).trim();
-  res.json({ matches: await store.listMatches(filter) });
-}));
-
-router.get('/matches/:matchId/inventory', requireClient, wrap(async (req, res) => {
-  const matchId = String(req.params.matchId || '').trim();
-  const match = await store.getMatchById(matchId);
-  if (!match) return res.status(404).json({ code: 'MATCH_NOT_FOUND', error: 'Match not found.' });
-
-  const type = req.query.type ? String(req.query.type).trim() : null;
-  const spots = await store.listInventoryByMatch(matchId, type);
-
-  // Remaining capacity is what the client actually needs, and a photographer
-  // flag decides whether pitch positions are shown at all. Photo positions are
-  // filtered out for everyone else so the UI can't offer an impossible choice.
-  const isPhoto = canClientViewPhotoBib(req.client);
-  const visible = spots.filter((s) => s.inventoryType !== 'PITCH_PHOTO_POSITION' || isPhoto);
-  const withCounts = await Promise.all(
-    visible.map(async (s) => {
-      const taken = await store.countConfirmedBookingsForSpot(s.id);
-      const capacity = Math.max(1, Number(s.capacity || 1));
-      return { ...s, confirmedCount: taken, remaining: Math.max(0, capacity - taken) };
-    })
-  );
-  res.json({ match, inventory: withCounts });
-}));
-
-// ---- my bookings ------------------------------------------------------------
-
-router.get('/bookings', requireClient, wrap(async (req, res) => {
-  const list = await store.listBookingsForClient(req.client.accreditationNumber);
-  res.json({ bookings: list });
-}));
-
-router.post('/bookings', requireClient, clientWriteLimiter, wrap(async (req, res) => {
-  const matchId = String(req.body.matchId || '').trim();
-  const inventoryId = String(req.body.inventoryId || '').trim();
-  if (!matchId || !inventoryId) {
-    return res.status(400).json({ code: 'MISSING_FIELDS', error: 'Please choose a match and a position.' });
-  }
-
-  const [match, spot] = await Promise.all([
-    store.getMatchById(matchId),
-    store.getInventorySpotById(inventoryId),
-  ]);
-  const own = await store.listBookingsForClient(req.client.accreditationNumber);
-  const existingMatchBookings = own.filter((b) => b.matchId === matchId);
-  const confirmedSpotCount = spot ? await store.countConfirmedBookingsForSpot(spot.id) : 0;
-
-  const verdict = evaluateTribuneOrPppBooking({
-    match,
-    spot,
-    profile: req.client,
-    existingMatchBookings,
-    confirmedSpotCount,
+router.post('/me/parking/:matchId/request', requireClient, clientWriteLimiter, parkingRoute(async (req, res) => {
+  const request = await meoVapps.fileRequest(req.client, String(req.params.matchId || '').slice(0, 80), {
+    phone: req.body.phone,
+    plateNumber: req.body.plateNumber,
   });
-  if (!verdict.ok) {
-    return res.status(verdict.status).json({ code: verdict.code, error: verdict.error });
-  }
-
-  try {
-    const booking = await store.createSeatingPppBooking({
-      matchId,
-      inventoryId,
-      inventoryType: spot.inventoryType,
-      accreditationNumber: req.client.accreditationNumber,
-      email: req.client.email,
-      categorySnapshot: req.client.category || '',
-      prioritySnapshot: req.client.priorityTier,
-    });
-    res.status(201).json({ booking });
-  } catch (err) {
-    // The rules check above read a count that another request may have changed
-    // in the meantime; the partial unique index is what finally decides.
-    if (STORE_CONFLICT_MESSAGES[err.code]) {
-      return res.status(409).json({ code: err.code, error: STORE_CONFLICT_MESSAGES[err.code] });
-    }
-    throw err;
-  }
+  res.status(201).json({ request });
 }));
 
-router.delete('/bookings/:id', requireClient, wrap(async (req, res) => {
-  // Scoped by accreditation in the store, so one client cannot cancel another's
-  // booking even knowing its id.
-  const cancelled = await store.cancelSeatingPppBooking(
-    String(req.params.id || '').trim(),
-    req.client.accreditationNumber
-  );
-  if (!cancelled) {
-    return res.status(404).json({ code: 'BOOKING_NOT_FOUND', error: 'No confirmed booking with that reference.' });
-  }
-  res.json({ booking: cancelled });
+router.delete('/me/parking/:matchId/request', requireClient, clientWriteLimiter, parkingRoute(async (req, res) => {
+  await meoVapps.withdrawRequest(req.client, String(req.params.matchId || '').slice(0, 80));
+  res.json({ ok: true });
 }));
 
-// ---- my VAPPs ---------------------------------------------------------------
-
-router.get('/vapps', requireClient, wrap(async (req, res) => {
-  const list = await store.listVappsForClient(req.client.accreditationNumber);
-  res.json({ vapps: list });
-}));
-
-router.post('/vapps', requireClient, clientWriteLimiter, wrap(async (req, res) => {
-  const matchId = String(req.body.matchId || '').trim();
-  const parkingZoneCode = String(req.body.parkingZoneCode || '').trim();
-  const vehiclePlate = String(req.body.vehiclePlate || '').trim().slice(0, 40);
-  const notes = String(req.body.notes || '').trim().slice(0, 500);
-
-  const match = await store.getMatchById(matchId);
-  const own = await store.listVappsForClient(req.client.accreditationNumber);
-  const existingMatchVapps = own.filter((v) => v.matchId === matchId);
-
-  // Quota is read against the match's own venue, not one the client sends, so a
-  // request can't be pointed at a venue with spare capacity.
-  const quota = match
-    ? await store.getVappQuotaAndUsage(matchId, match.venueId, parkingZoneCode, req.client.category || '')
-    : { limit: null, used: 0 };
-
-  const verdict = evaluateVappRequest({
-    match,
-    parkingZoneCode,
-    existingMatchVapps,
-    quotaLimit: quota.limit,
-    activeQuotaCount: quota.used,
-  });
-  if (!verdict.ok) {
-    return res.status(verdict.status).json({ code: verdict.code, error: verdict.error });
-  }
-
-  try {
-    const vapp = await store.createVappRequest({
-      matchId,
-      venueId: match.venueId,
-      accreditationNumber: req.client.accreditationNumber,
-      email: req.client.email,
-      categorySnapshot: req.client.category || '',
-      prioritySnapshot: req.client.priorityTier,
-      parkingZoneCode,
-      vehiclePlate: vehiclePlate || null,
-      notes,
-    });
-    res.status(201).json({ vapp });
-  } catch (err) {
-    if (STORE_CONFLICT_MESSAGES[err.code]) {
-      return res.status(409).json({ code: err.code, error: STORE_CONFLICT_MESSAGES[err.code] });
-    }
-    throw err;
-  }
-}));
-
-router.delete('/vapps/:id', requireClient, wrap(async (req, res) => {
-  const cancelled = await store.cancelVappRequest(
-    String(req.params.id || '').trim(),
-    req.client.accreditationNumber
-  );
-  if (!cancelled) {
-    return res.status(404).json({ code: 'VAPP_NOT_FOUND', error: 'No pending VAPP request with that reference.' });
-  }
-  res.json({ vapp: cancelled });
-}));
-
-// =============================================================================
-//  MEDIA WELCOME DESK  (staff / volunteer key — files corrections for a client)
-// =============================================================================
-
-router.get('/desk/profile/corrections', requireRedeemer, wrap(async (req, res) => {
-  const filter = {};
-  if (req.query.accreditationNumber) {
-    filter.accreditationNumber = String(req.query.accreditationNumber).trim();
-  }
-  if (req.query.status) filter.status = String(req.query.status).trim().toUpperCase();
-  res.json({ corrections: await store.listProfileCorrectionRequests(filter) });
-}));
-
-// A desk volunteer raises the request; it still needs admin approval before the
-// profile changes, so this grants no write access to client_profiles itself.
-router.post('/desk/profile/corrections', requireRedeemer, wrap(async (req, res) => {
-  const accreditationNumber = String(req.body.accreditationNumber || '').trim();
-  const fieldName = String(req.body.fieldName || '').trim();
-  const requestedValue = String(req.body.requestedValue == null ? '' : req.body.requestedValue).trim();
-  const reason = String(req.body.reason || '').trim().slice(0, 500);
-  if (!accreditationNumber) {
-    return res.status(400).json({ code: 'ACR_REQUIRED', error: 'Please enter the accreditation number.' });
-  }
-
-  const profile = await store.getClientProfileByAcr(accreditationNumber);
-  if (!profile) {
-    return res.status(404).json({ code: 'CLIENT_NOT_FOUND', error: 'No client with that accreditation number.' });
-  }
-  const allowed = isProfileFieldCorrectionAllowed(fieldName, profile);
-  if (!allowed.ok) return res.status(allowed.status).json({ code: allowed.code, error: allowed.error });
-  if (!requestedValue) {
-    return res.status(400).json({ code: 'VALUE_REQUIRED', error: 'Please enter the corrected value.' });
-  }
-
-  const actor = req.staff ? req.staff.username : req.role;
-  try {
-    const created = await store.createProfileCorrectionRequest({
-      accreditationNumber,
-      email: profile.email,
-      fieldName,
-      currentValue: currentProfileFieldValue(profile, fieldName),
-      requestedValue,
-      reason,
-      submittedByRole: 'desk',
-      submittedByActor: String(actor || 'desk').slice(0, 80),
-    });
-    res.status(201).json({ correction: created });
-  } catch (err) {
-    if (STORE_CONFLICT_MESSAGES[err.code]) {
-      return res.status(409).json({ code: err.code, error: STORE_CONFLICT_MESSAGES[err.code] });
-    }
-    throw err;
-  }
-}));
-
-// =============================================================================
-//  ADMIN — profile corrections
-// =============================================================================
-
-router.get('/admin/profile/corrections', requireAdmin, wrap(async (req, res) => {
-  const filter = {};
-  if (req.query.status) filter.status = String(req.query.status).trim().toUpperCase();
-  if (req.query.accreditationNumber) {
-    filter.accreditationNumber = String(req.query.accreditationNumber).trim();
-  }
-  res.json({ corrections: await store.listProfileCorrectionRequests(filter) });
-}));
-
-// Approving writes the whitelisted profile column in the SAME transaction as
-// the status flip (see decideProfileCorrectionRequest), so an approved request
-// whose change never landed is not a state this can reach.
-router.post('/admin/profile/corrections/:id/decision', requireAdmin, wrap(async (req, res) => {
-  const id = String(req.params.id || '').trim();
-  const status = String(req.body.status || '').trim().toUpperCase();
-  const reviewNote = String(req.body.reviewNote || '').trim().slice(0, 500);
-
-  let decided;
-  try {
-    decided = await store.decideProfileCorrectionRequest(id, {
-      status,
-      reviewedBy: 'admin',
-      reviewNote,
-    });
-  } catch (err) {
-    if (err.code === 'INVALID_STATUS') {
-      return res.status(400).json({ code: err.code, error: 'Decision must be APPROVED or REJECTED.' });
-    }
-    if (err.code === 'INVALID_FIELD') {
-      return res.status(400).json({ code: err.code, error: 'That field cannot be changed by a correction request.' });
-    }
-    throw err;
-  }
-  if (!decided) {
-    return res.status(404).json({ code: 'CORRECTION_NOT_PENDING', error: 'No pending request with that reference.' });
-  }
-  await logAudit('CORRECTION_' + status, `${decided.fieldName} for ${decided.accreditationNumber}`, 'admin');
-  res.json({ correction: decided });
-}));
+// Profile corrections are not taken in the Hub: the MEO Desk Portal profile is
+// the record, and only a Media Operations Desk or the VMM changes it there.
 
 // ---- ADMIN — client profiles ------------------------------------------------
-// The Hub-owned fields (priority tier, locker, gift, photo bib) have no source
-// in the MEO roster, so an admin sets them here. The same handler can create a
-// profile outright, which is how a client reaches the Hub before the MEO
-// service account is wired up — and the only way, since the login fallback
-// matches against client_profiles.
-
-const PROFILE_MAX_TIER = 99;
+// With the MEO Desk Portal connected, a profile is MEO's record: this screen
+// shows the synced copy and saves nothing (a desk or the VMM corrects it in
+// the portal). Without MEO — a local setup — an admin still creates and edits
+// profiles here, since the login fallback matches against client_profiles.
 
 router.get('/admin/client-profiles/:accreditationNumber', requireAdmin, wrap(async (req, res) => {
-  const profile = await store.getClientProfileByAcr(String(req.params.accreditationNumber || '').trim());
+  let profile = await store.getClientProfileByAcr(String(req.params.accreditationNumber || '').trim());
   if (!profile) return res.status(404).json({ code: 'CLIENT_NOT_FOUND', error: 'No client with that accreditation number.' });
+  const fresh = await refreshClientFromMeo(profile);
+  if (fresh.profile) profile = fresh.profile;
   // Admins see the stored row, bib included. rawMeoPayload is dropped: it is
   // the unfiltered roster document and nothing in the dashboard reads it.
-  const { rawMeoPayload, ...rest } = profile;
-  res.json({ profile: rest });
+  const { rawMeoPayload, priorityTier, ...rest } = profile;
+  res.json({ profile: rest, meoManaged: meoDb.connected(), missingInMeo: !!fresh.gone });
 }));
 
 router.put('/admin/client-profiles/:accreditationNumber', requireAdmin, wrap(async (req, res) => {
   const acr = String(req.params.accreditationNumber || '').trim();
   if (!acr) return res.status(400).json({ code: 'ACR_REQUIRED', error: 'Accreditation number is required.' });
+  if (meoDb.connected()) {
+    return res.status(409).json({
+      code: 'MEO_OWNS_PROFILES',
+      error: 'Client profiles come from the MEO Desk Portal. A Media Operations Desk or the VMM corrects them there.',
+    });
+  }
 
   const existing = await store.getClientProfileByAcr(acr);
   const b = req.body || {};
@@ -1779,16 +1508,8 @@ router.put('/admin/client-profiles/:accreditationNumber', requireAdmin, wrap(asy
 
   // Every field is optional on update: an omitted one keeps its stored value
   // rather than resetting, because upsertClientProfile writes the whole row.
-  let priorityTier = existing ? Number(existing.priorityTier) : DEFAULT_PRIORITY_TIER;
-  if (b.priorityTier !== undefined) {
-    priorityTier = Number(b.priorityTier);
-    if (!Number.isInteger(priorityTier) || priorityTier < 1 || priorityTier > PROFILE_MAX_TIER) {
-      return res.status(400).json({
-        code: 'INVALID_TIER',
-        error: `Priority tier must be a whole number from 1 to ${PROFILE_MAX_TIER} (1 is the highest priority).`,
-      });
-    }
-  }
+  // Priority tier is no longer set or shown; the stored value rides along.
+  const priorityTier = existing && existing.priorityTier != null ? Number(existing.priorityTier) : DEFAULT_PRIORITY_TIER;
 
   const giftCollected = b.giftCollected === undefined
     ? (existing ? existing.giftCollected === true : false)
@@ -1838,315 +1559,8 @@ router.put('/admin/client-profiles/:accreditationNumber', requireAdmin, wrap(asy
     throw err;
   }
   await logAudit(existing ? 'CLIENT_PROFILE_UPDATED' : 'CLIENT_PROFILE_CREATED', acr, 'admin');
-  const { rawMeoPayload, ...rest } = saved;
-  res.status(existing ? 200 : 201).json({ profile: rest });
-}));
-
-// ---- ADMIN — matches, inventory, bookings, VAPPs ----------------------------
-// The client endpoints above are inert without these: a booking needs a match
-// and a spot to exist, and a VAPP request needs someone to approve it. Kept
-// deliberately thin — validation and persistence only, no reporting.
-
-const MATCH_STATUS_SET = new Set(MATCH_BOOKING_STATUSES);
-const INVENTORY_TYPE_SET = new Set(INVENTORY_TYPES);
-
-/** Validate a submitted match. @returns {ok, match}|{ok:false, error} */
-function sanitizeMatch(body, existing) {
-  const b = body || {};
-  const e = existing || null;
-  const matchCode = b.matchCode === undefined
-    ? (e ? e.matchCode : '')
-    : String(b.matchCode || '').trim().toUpperCase().slice(0, 40);
-  if (!matchCode) return { ok: false, error: 'Please enter a match code.' };
-
-  const venueId = b.venueId === undefined ? (e ? e.venueId : '') : String(b.venueId || '').trim();
-  if (!venueId) return { ok: false, error: 'Please choose a venue.' };
-
-  const matchDate = b.matchDate === undefined ? (e ? e.matchDate : '') : String(b.matchDate || '').trim();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(matchDate)) return { ok: false, error: 'Match date must be YYYY-MM-DD.' };
-
-  const bookingStatus = b.bookingStatus === undefined
-    ? (e ? e.bookingStatus : 'OPEN')
-    : String(b.bookingStatus || '').trim().toUpperCase();
-  if (!MATCH_STATUS_SET.has(bookingStatus)) {
-    return { ok: false, error: `Booking status must be one of: ${MATCH_BOOKING_STATUSES.join(', ')}.` };
-  }
-
-  let kickoffAt = e ? e.kickoffAt || null : null;
-  if (b.kickoffAt !== undefined) {
-    const v = String(b.kickoffAt || '').trim();
-    if (v === '') kickoffAt = null;
-    else if (Number.isNaN(Date.parse(v))) return { ok: false, error: 'Kick-off must be an ISO date-time.' };
-    else kickoffAt = new Date(v).toISOString();
-  }
-
-  return {
-    ok: true,
-    match: {
-      matchCode,
-      homeTeam: b.homeTeam === undefined ? (e ? e.homeTeam : '') : String(b.homeTeam || '').trim().slice(0, 80),
-      awayTeam: b.awayTeam === undefined ? (e ? e.awayTeam : '') : String(b.awayTeam || '').trim().slice(0, 80),
-      venueId,
-      matchDate,
-      kickoffAt,
-      bookingStatus,
-    },
-  };
-}
-
-/** Validate a submitted inventory spot. @returns {ok, spot}|{ok:false, error} */
-function sanitizeInventorySpot(body, existing, matchId) {
-  const b = body || {};
-  const e = existing || null;
-
-  const inventoryType = b.inventoryType === undefined
-    ? (e ? e.inventoryType : '')
-    : String(b.inventoryType || '').trim().toUpperCase();
-  if (!INVENTORY_TYPE_SET.has(inventoryType)) {
-    return { ok: false, error: `Inventory type must be one of: ${INVENTORY_TYPES.join(', ')}.` };
-  }
-
-  const positionCode = b.positionCode === undefined
-    ? (e ? e.positionCode : '')
-    : String(b.positionCode || '').trim().toUpperCase().slice(0, 40);
-  if (!positionCode) return { ok: false, error: 'Please enter a position code.' };
-
-  let capacity = e ? Number(e.capacity || 1) : 1;
-  if (b.capacity !== undefined) {
-    capacity = Number(b.capacity);
-    if (!Number.isInteger(capacity) || capacity < 1 || capacity > 5000) {
-      return { ok: false, error: 'Capacity must be a whole number of at least 1.' };
-    }
-  }
-
-  let minPriorityTier = e ? Number(e.minPriorityTier || DEFAULT_PRIORITY_TIER) : DEFAULT_PRIORITY_TIER;
-  if (b.minPriorityTier !== undefined) {
-    minPriorityTier = Number(b.minPriorityTier);
-    if (!Number.isInteger(minPriorityTier) || minPriorityTier < 1 || minPriorityTier > DEFAULT_PRIORITY_TIER) {
-      return { ok: false, error: `Minimum priority tier must be a whole number from 1 to ${DEFAULT_PRIORITY_TIER}.` };
-    }
-  }
-
-  let allowedCategories = e ? e.allowedCategories || [] : [];
-  if (b.allowedCategories !== undefined) {
-    if (!Array.isArray(b.allowedCategories)) return { ok: false, error: 'Allowed categories must be a list.' };
-    // An empty list means "any category" — see evaluateTribuneOrPppBooking.
-    allowedCategories = b.allowedCategories
-      .map((c) => String(c || '').trim().toUpperCase())
-      .filter(Boolean)
-      .slice(0, 40);
-  }
-
-  const status = b.status === undefined
-    ? (e ? e.status : 'OPEN')
-    : String(b.status || '').trim().toUpperCase();
-  if (status !== 'OPEN' && status !== 'CLOSED') {
-    return { ok: false, error: 'Position status must be OPEN or CLOSED.' };
-  }
-
-  return {
-    ok: true,
-    spot: {
-      matchId,
-      venueId: b.venueId === undefined ? (e ? e.venueId : '') : String(b.venueId || '').trim(),
-      inventoryType,
-      sectionOrZone: b.sectionOrZone === undefined
-        ? (e ? e.sectionOrZone : '')
-        : String(b.sectionOrZone || '').trim().slice(0, 80),
-      positionCode,
-      allowedCategories,
-      minPriorityTier,
-      capacity,
-      status,
-    },
-  };
-}
-
-router.get('/admin/matches', requireAdmin, wrap(async (req, res) => {
-  const filter = {};
-  if (req.query.date) filter.date = String(req.query.date).trim();
-  if (req.query.venueId) filter.venueId = String(req.query.venueId).trim();
-  res.json({ matches: await store.listMatches(filter) });
-}));
-
-router.post('/admin/matches', requireAdmin, wrap(async (req, res) => {
-  const v = sanitizeMatch(req.body, null);
-  if (!v.ok) return res.status(400).json({ error: v.error });
-  try {
-    const match = await store.upsertMatch(v.match);
-    await logAudit('MATCH_CREATED', match.matchCode, 'admin');
-    res.status(201).json({ match });
-  } catch (err) {
-    if (err.code === 'MATCH_CODE_TAKEN') {
-      return res.status(409).json({ code: err.code, error: 'Another match already uses that match code.' });
-    }
-    throw err;
-  }
-}));
-
-router.put('/admin/matches/:id', requireAdmin, wrap(async (req, res) => {
-  const id = String(req.params.id || '').trim();
-  const existing = await store.getMatchById(id);
-  if (!existing) return res.status(404).json({ code: 'MATCH_NOT_FOUND', error: 'Match not found.' });
-  const v = sanitizeMatch(req.body, existing);
-  if (!v.ok) return res.status(400).json({ error: v.error });
-  try {
-    const match = await store.upsertMatch({ id, ...v.match });
-    await logAudit('MATCH_UPDATED', match.matchCode, 'admin');
-    res.json({ match });
-  } catch (err) {
-    if (err.code === 'MATCH_CODE_TAKEN') {
-      return res.status(409).json({ code: err.code, error: 'Another match already uses that match code.' });
-    }
-    throw err;
-  }
-}));
-
-router.get('/admin/matches/:matchId/inventory', requireAdmin, wrap(async (req, res) => {
-  const matchId = String(req.params.matchId || '').trim();
-  const type = req.query.type ? String(req.query.type).trim() : null;
-  res.json({ inventory: await store.listInventoryByMatch(matchId, type) });
-}));
-
-router.post('/admin/matches/:matchId/inventory', requireAdmin, wrap(async (req, res) => {
-  const matchId = String(req.params.matchId || '').trim();
-  const match = await store.getMatchById(matchId);
-  if (!match) return res.status(404).json({ code: 'MATCH_NOT_FOUND', error: 'Match not found.' });
-  const v = sanitizeInventorySpot(req.body, null, matchId);
-  if (!v.ok) return res.status(400).json({ error: v.error });
-  // A spot belongs to the match's venue, never one the caller names, so the
-  // two can never drift apart.
-  v.spot.venueId = match.venueId;
-  try {
-    const spot = await store.upsertInventorySpot(v.spot);
-    await logAudit('INVENTORY_CREATED', `${match.matchCode} ${spot.inventoryType} ${spot.positionCode}`, 'admin');
-    res.status(201).json({ spot });
-  } catch (err) {
-    if (err.code === 'SPOT_EXISTS') {
-      return res.status(409).json({ code: err.code, error: 'That position code already exists for this match and type.' });
-    }
-    throw err;
-  }
-}));
-
-router.put('/admin/inventory/:id', requireAdmin, wrap(async (req, res) => {
-  const id = String(req.params.id || '').trim();
-  const existing = await store.getInventorySpotById(id);
-  if (!existing) return res.status(404).json({ code: 'SPOT_NOT_FOUND', error: 'Position not found.' });
-  const v = sanitizeInventorySpot(req.body, existing, existing.matchId);
-  if (!v.ok) return res.status(400).json({ error: v.error });
-
-  // Shrinking a spot below what is already booked would leave confirmed
-  // bookings standing in slots that no longer exist, so it is refused.
-  const taken = await store.countConfirmedBookingsForSpot(id);
-  if (v.spot.capacity < taken) {
-    return res.status(409).json({
-      code: 'CAPACITY_BELOW_BOOKED',
-      error: `This position already holds ${taken} confirmed booking(s). Cancel some before reducing capacity.`,
-    });
-  }
-
-  try {
-    const spot = await store.upsertInventorySpot({ id, ...v.spot });
-    await logAudit('INVENTORY_UPDATED', `${spot.inventoryType} ${spot.positionCode}`, 'admin');
-    res.json({ spot });
-  } catch (err) {
-    if (err.code === 'SPOT_EXISTS') {
-      return res.status(409).json({ code: err.code, error: 'That position code already exists for this match and type.' });
-    }
-    throw err;
-  }
-}));
-
-router.get('/admin/bookings', requireAdmin, wrap(async (req, res) => {
-  const filter = {};
-  if (req.query.matchId) filter.matchId = String(req.query.matchId).trim();
-  if (req.query.inventoryType) filter.inventoryType = String(req.query.inventoryType).trim().toUpperCase();
-  res.json({ bookings: await store.listAllBookings(filter) });
-}));
-
-router.get('/admin/vapps', requireAdmin, wrap(async (req, res) => {
-  const filter = {};
-  if (req.query.matchId) filter.matchId = String(req.query.matchId).trim();
-  if (req.query.status) filter.status = String(req.query.status).trim().toUpperCase();
-  res.json({ vapps: await store.listAllVapps(filter) });
-}));
-
-router.post('/admin/vapps/:id/decision', requireAdmin, wrap(async (req, res) => {
-  const id = String(req.params.id || '').trim();
-  const status = String(req.body.status || '').trim().toUpperCase();
-  const decisionNote = String(req.body.decisionNote || '').trim().slice(0, 500);
-
-  // The quota is checked when the client asks, but an admin can lower it (or
-  // set it to 0 to close the zone) while requests are still waiting. Approving
-  // is checked again against what has actually been granted: approved permits
-  // in the same quota scope, plus this one.
-  if (status === 'APPROVED') {
-    const pending = (await store.listAllVapps({ status: 'PENDING' })).find((v) => v.id === id);
-    if (pending) {
-      const quota = await store.getVappQuotaAndUsage(
-        pending.matchId, pending.venueId, pending.parkingZoneCode, pending.categorySnapshot || '');
-      if (quota.limit != null) {
-        const granted = (await store.listAllVapps({ matchId: pending.matchId, status: 'APPROVED' })).filter(
-          (v) => v.venueId === pending.venueId &&
-            v.parkingZoneCode === pending.parkingZoneCode &&
-            (quota.scope === 'CATEGORY' ? v.categorySnapshot === pending.categorySnapshot : true)
-        ).length;
-        if (granted + 1 > quota.limit) {
-          return res.status(409).json({
-            code: 'VAPP_QUOTA_EXHAUSTED',
-            error: `Zone ${pending.parkingZoneCode} is at its quota (${granted} of ${quota.limit} approved). ` +
-              'Raise the quota or reject the request.',
-          });
-        }
-      }
-    }
-  }
-
-  let decided;
-  try {
-    decided = await store.decideVappRequest(id, { status, reviewedBy: 'admin', decisionNote });
-  } catch (err) {
-    if (err.code === 'INVALID_STATUS') {
-      return res.status(400).json({ code: err.code, error: 'Decision must be APPROVED or REJECTED.' });
-    }
-    if (err.code === 'VAPP_ALREADY_ACTIVE') {
-      return res.status(409).json({ code: err.code, error: 'That client already holds an active VAPP for this match.' });
-    }
-    throw err;
-  }
-  if (!decided) {
-    return res.status(404).json({ code: 'VAPP_NOT_PENDING', error: 'No pending VAPP request with that reference.' });
-  }
-  await logAudit('VAPP_' + status, `${decided.accreditationNumber} ${decided.parkingZoneCode}`, 'admin');
-  res.json({ vapp: decided });
-}));
-
-router.put('/admin/vapps/quotas', requireAdmin, wrap(async (req, res) => {
-  const matchId = String(req.body.matchId || '').trim();
-  const parkingZoneCode = String(req.body.parkingZoneCode || '').trim().toUpperCase();
-  // '' is the zone-wide quota, which applies to any category that has no row
-  // of its own — see getVappQuotaAndUsage.
-  const category = String(req.body.category || '').trim().toUpperCase();
-  const allocatedLimit = Number(req.body.allocatedLimit);
-  if (!matchId || !parkingZoneCode) {
-    return res.status(400).json({ error: 'Match and parking zone are required.' });
-  }
-  if (!Number.isInteger(allocatedLimit) || allocatedLimit < 0) {
-    return res.status(400).json({ error: 'Allocated limit must be zero or a positive whole number.' });
-  }
-  const match = await store.getMatchById(matchId);
-  if (!match) return res.status(404).json({ code: 'MATCH_NOT_FOUND', error: 'Match not found.' });
-
-  const quota = await store.upsertVappQuota({
-    matchId,
-    venueId: match.venueId,
-    parkingZoneCode,
-    category,
-    allocatedLimit,
-  });
-  await logAudit('VAPP_QUOTA_SET', `${match.matchCode} ${parkingZoneCode} ${category || 'ALL'} = ${allocatedLimit}`, 'admin');
-  res.json({ quota, usage: await store.getVappQuotaAndUsage(matchId, match.venueId, parkingZoneCode, category) });
+  const { rawMeoPayload, priorityTier: _tier, ...rest } = saved;
+  res.status(existing ? 200 : 201).json({ profile: rest, meoManaged: false });
 }));
 
 // =============================================================================

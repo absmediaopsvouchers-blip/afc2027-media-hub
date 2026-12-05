@@ -2,8 +2,9 @@
 
 /**
  * Local development only: start the Media Hub with an in-memory stand-in for
- * the MEO Desk Portal's ticket documents (test/helpers/meo-seed.js), so the
- * My Hub match-ticket screens can be used without the MEO service account.
+ * the MEO Desk Portal (test/helpers/meo-seed.js), so the My Hub match tickets,
+ * stadium parking and MEO-synced profile can be used without the MEO service
+ * account.
  *
  *   node scripts/dev-fake-meo.js        (same env as `npm start`)
  *
@@ -18,7 +19,7 @@ if (process.env.NODE_ENV === 'production') {
 
 const { FakeFirestore } = require('../test/helpers/fake-firestore');
 const { meoSeed } = require('../test/helpers/meo-seed');
-require('../src/meo-tickets').__setDbForTests(new FakeFirestore(meoSeed()));
-console.log('[dev-fake-meo] Media Tickets read an in-memory MEO stand-in (matches M01–M03).');
+require('../src/meo-db').__setDbForTests(new FakeFirestore(meoSeed()));
+console.log('[dev-fake-meo] tickets, parking and profiles read an in-memory MEO stand-in.');
 
 require('../server');

@@ -5,9 +5,10 @@
  *
  * Boots server.js on a spare port with a throwaway file-store data file, then
  * walks the whole flow over HTTP: an admin creating a client profile, the
- * email + accreditation login pair, the client session, profile redaction,
- * correction requests through desk and admin approval, match and inventory
- * setup, bookings with every eligibility gate, and VAPPs with their quota.
+ * email + accreditation login pair, the client session and profile redaction.
+ * Clients cannot change their own profile (only a Media Operations Desk or the
+ * VMM can, in the MEO Desk Portal), and match tickets and stadium parking are
+ * MEO requests, so with no MEO link those answer "not connected".
  *
  * It then walks Milestone 4: news document upload and download with the
  * magic-byte checks, the training schedule, and shuttle departure tracking
@@ -177,16 +178,14 @@ async function waitForServer() {
 
   const created = await PUT(`/api/admin/client-profiles/${ACR_1}`, {
     email: EMAIL_1, fullName: 'A Reporter', organization: 'Example Wire',
-    category: 'MMC', priorityTier: 2,
+    category: 'MMC',
   }, { admin: true });
   eq('admin creates a profile', created.status, 201);
-  eq('...with the tier it was given', created.body.profile.priorityTier, 2);
+  ok('...and no priority tier is shown', !('priorityTier' in created.body.profile), Object.keys(created.body.profile));
+  eq('...and says it is not MEO-managed (no MEO link here)', created.body.meoManaged, false);
 
   eq('without the admin key it is refused',
-    (await PUT(`/api/admin/client-profiles/${ACR_1}`, { priorityTier: 1 })).status, 401);
-  eq('a tier outside 1-99 is refused',
-    sig(await PUT(`/api/admin/client-profiles/${ACR_1}`, { priorityTier: 150 }, { admin: true })),
-    [400, 'INVALID_TIER']);
+    (await PUT(`/api/admin/client-profiles/${ACR_1}`, { fullName: 'X' })).status, 401);
   eq('a profile with no valid email is refused',
     sig(await PUT('/api/admin/client-profiles/ACR-NOMAIL', { fullName: 'X' }, { admin: true })),
     [400, 'EMAIL_REQUIRED']);
@@ -199,7 +198,7 @@ async function waitForServer() {
 
   const photographer = await PUT(`/api/admin/client-profiles/${ACR_2}`, {
     email: EMAIL_2, fullName: 'A Snapper', organization: 'Example Photos',
-    category: 'PHOTO', priorityTier: 1, isPhotographer: true,
+    category: 'PHOTO', isPhotographer: true,
   }, { admin: true });
   eq('a photographer profile is created', photographer.status, 201);
 
@@ -207,8 +206,8 @@ async function waitForServer() {
   const partial = await PUT(`/api/admin/client-profiles/${ACR_1}`, { lockerCode: 'L-42' }, { admin: true });
   eq('a partial update sets the named field', partial.body.profile.lockerCode, 'L-42');
   eq('...and leaves the rest alone',
-    [partial.body.profile.priorityTier, partial.body.profile.email, partial.body.profile.category],
-    [2, EMAIL_1, 'MMC']);
+    [partial.body.profile.fullName, partial.body.profile.email, partial.body.profile.category],
+    ['A Reporter', EMAIL_1, 'MMC']);
 
   const gifted = await PUT(`/api/admin/client-profiles/${ACR_1}`, { giftCollected: true }, { admin: true });
   ok('marking the gift collected stamps the time',
@@ -261,8 +260,9 @@ async function waitForServer() {
   const me1 = await GET('/api/me/profile', { client: T1 });
   eq('a valid token reads the profile', me1.status, 200);
   eq('...with the identity the admin set',
-    [me1.body.profile.accreditationNumber, me1.body.profile.email, me1.body.profile.priorityTier],
-    [ACR_1, EMAIL_1, 2]);
+    [me1.body.profile.accreditationNumber, me1.body.profile.email, me1.body.profile.fullName],
+    [ACR_1, EMAIL_1, 'A Reporter']);
+  ok('...with no priority tier', !('priorityTier' in me1.body.profile), Object.keys(me1.body.profile));
   ok('...and no rawMeoPayload ever reaches the client',
     !('rawMeoPayload' in me1.body.profile), Object.keys(me1.body.profile));
 
@@ -276,310 +276,24 @@ async function waitForServer() {
   eq('a photographer sees theirs',
     (await GET('/api/me/profile', { client: T2 })).body.profile.photoBibNumber, '77');
 
-  // A tier change bites at once, because requireClient re-reads the profile.
-  await PUT(`/api/admin/client-profiles/${ACR_1}`, { priorityTier: 3 }, { admin: true });
-  eq('a tier change takes effect on the next request, not at session expiry',
-    (await GET('/api/me/profile', { client: T1 })).body.profile.priorityTier, 3);
-  await PUT(`/api/admin/client-profiles/${ACR_1}`, { priorityTier: 2 }, { admin: true });
-
-  // -------------------------------------------------------------------------
-  section('profile correction requests');
-
-  const cor1 = await POST('/api/me/profile/corrections',
-    { fieldName: 'organization', requestedValue: 'Example Wire Service', reason: 'rebranded' },
-    { client: T1 });
-  eq('a client files a correction', cor1.status, 201);
-  eq('...with the current value snapshotted', cor1.body.correction.currentValue, 'Example Wire');
-  eq('a second request for the same field is refused',
-    sig(await POST('/api/me/profile/corrections', { fieldName: 'organization', requestedValue: 'Other' }, { client: T1 })),
-    [409, 'CORRECTION_ALREADY_PENDING']);
-  eq('a field that decides what you may book cannot be corrected',
-    sig(await POST('/api/me/profile/corrections', { fieldName: 'priority_tier', requestedValue: '1' }, { client: T1 })),
-    [400, 'INVALID_FIELD']);
-  eq('a non-photographer cannot file against the photo bib field',
-    sig(await POST('/api/me/profile/corrections', { fieldName: 'photo_bib_number', requestedValue: '9' }, { client: T1 })),
-    [403, 'PHOTO_BIB_NOT_ELIGIBLE']);
-  eq('an empty value is refused',
-    sig(await POST('/api/me/profile/corrections', { fieldName: 'full_name', requestedValue: '   ' }, { client: T1 })),
-    [400, 'VALUE_REQUIRED']);
-  eq('a client sees only their own requests',
-    (await GET('/api/me/profile/corrections', { client: T2 })).body.corrections.length, 0);
-
-  const desk = await POST('/api/desk/profile/corrections',
-    { accreditationNumber: ACR_1, fieldName: 'full_name', requestedValue: 'A. Reporter' },
-    { volunteer: true });
-  eq('a desk volunteer raises one on a client\'s behalf', desk.status, 201);
-  eq('...recorded as coming from the desk', desk.body.correction.submittedByRole, 'desk');
-  eq('the desk cannot raise one for an unknown client',
-    sig(await POST('/api/desk/profile/corrections',
-      { accreditationNumber: 'ACR-GHOST', fieldName: 'full_name', requestedValue: 'X' }, { volunteer: true })),
-    [404, 'CLIENT_NOT_FOUND']);
-  eq('an unauthenticated caller cannot reach the desk endpoint',
-    (await POST('/api/desk/profile/corrections', { accreditationNumber: ACR_1 })).status, 401);
-  eq('a client token does not open the desk endpoint',
-    (await POST('/api/desk/profile/corrections', { accreditationNumber: ACR_1 }, { client: T1 })).status, 401);
-
-  eq('the admin queue shows both pending requests',
-    (await GET('/api/admin/profile/corrections?status=PENDING', { admin: true })).body.corrections.length, 2);
-
-  const approved = await POST(`/api/admin/profile/corrections/${cor1.body.correction.id}/decision`,
-    { status: 'APPROVED', reviewNote: 'confirmed with the agency' }, { admin: true });
-  eq('an admin approves it', [approved.status, approved.body.correction.status], [200, 'APPROVED']);
-  eq('...and the profile is changed in the same transaction',
+  // A change bites at once, because requireClient re-reads the profile.
+  await PUT(`/api/admin/client-profiles/${ACR_1}`, { organization: 'Example Wire Service' }, { admin: true });
+  eq('a profile change takes effect on the next request, not at session expiry',
     (await GET('/api/me/profile', { client: T1 })).body.profile.organization, 'Example Wire Service');
-  eq('deciding it twice is refused',
-    sig(await POST(`/api/admin/profile/corrections/${cor1.body.correction.id}/decision`,
-      { status: 'REJECTED' }, { admin: true })), [404, 'CORRECTION_NOT_PENDING']);
-  eq('an unknown decision is refused',
-    sig(await POST(`/api/admin/profile/corrections/${desk.body.correction.id}/decision`,
-      { status: 'MAYBE' }, { admin: true })), [400, 'INVALID_STATUS']);
-
-  const rejected = await POST(`/api/admin/profile/corrections/${desk.body.correction.id}/decision`,
-    { status: 'REJECTED', reviewNote: 'spelling as accredited' }, { admin: true });
-  eq('rejecting leaves the profile alone',
-    [rejected.body.correction.status, (await GET('/api/me/profile', { client: T1 })).body.profile.fullName],
-    ['REJECTED', 'A Reporter']);
-  eq('a settled request frees the field for a new one',
-    (await POST('/api/me/profile/corrections',
-      { fieldName: 'organization', requestedValue: 'Example Wire Co' }, { client: T1 })).status, 201);
+  await PUT(`/api/admin/client-profiles/${ACR_1}`, { organization: 'Example Wire' }, { admin: true });
 
   // -------------------------------------------------------------------------
-  section('matches and inventory');
+  section('clients cannot change their profile; matches and parking are MEO’s');
 
-  const kickoff = new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString();
-  const matchRes = await POST('/api/admin/matches', {
-    matchCode: 'afc-m01', homeTeam: 'KSA', awayTeam: 'JPN',
-    venueId, matchDate: '2027-01-12', kickoffAt: kickoff,
-  }, { admin: true });
-  eq('an admin creates a match', matchRes.status, 201);
-  eq('...with the match code upper-cased', matchRes.body.match.matchCode, 'AFC-M01');
-  const MATCH = matchRes.body.match.id;
-
-  eq('a duplicate match code is refused',
-    sig(await POST('/api/admin/matches', { matchCode: 'AFC-M01', venueId, matchDate: '2027-01-13' }, { admin: true })),
-    [409, 'MATCH_CODE_TAKEN']);
-  eq('a malformed match date is refused',
-    (await POST('/api/admin/matches', { matchCode: 'AFC-M09', venueId, matchDate: '12 Jan' }, { admin: true })).status, 400);
-  eq('an unknown booking status is refused',
-    (await POST('/api/admin/matches',
-      { matchCode: 'AFC-M08', venueId, matchDate: '2027-01-13', bookingStatus: 'MAYBE' }, { admin: true })).status, 400);
-
-  const tribune = await POST(`/api/admin/matches/${MATCH}/inventory`, {
-    inventoryType: 'MEDIA_TRIBUNE', sectionOrZone: 'North', positionCode: 'block-a',
-    allowedCategories: ['MMC'], minPriorityTier: 3, capacity: 2,
-  }, { admin: true });
-  eq('an admin adds a tribune block', tribune.status, 201);
-  eq('...with its position code upper-cased', tribune.body.spot.positionCode, 'BLOCK-A');
-  eq('...and the venue defaulted from the match', tribune.body.spot.venueId, venueId);
-  const TRIBUNE = tribune.body.spot.id;
-
-  eq('a duplicate position code for the same match and type is refused',
-    sig(await POST(`/api/admin/matches/${MATCH}/inventory`,
-      { inventoryType: 'MEDIA_TRIBUNE', positionCode: 'BLOCK-A', capacity: 1 }, { admin: true })),
-    [409, 'SPOT_EXISTS']);
-  eq('an unknown inventory type is refused',
-    (await POST(`/api/admin/matches/${MATCH}/inventory`,
-      { inventoryType: 'HOSPITALITY_BOX', positionCode: 'H-1' }, { admin: true })).status, 400);
-  eq('a capacity below one is refused',
-    (await POST(`/api/admin/matches/${MATCH}/inventory`,
-      { inventoryType: 'MEDIA_TRIBUNE', positionCode: 'BLOCK-Z', capacity: 0 }, { admin: true })).status, 400);
-  eq('inventory on an unknown match is refused',
-    sig(await POST('/api/admin/matches/MT-GHOST/inventory',
-      { inventoryType: 'MEDIA_TRIBUNE', positionCode: 'B-1' }, { admin: true })), [404, 'MATCH_NOT_FOUND']);
-
-  const photoSpot = await POST(`/api/admin/matches/${MATCH}/inventory`, {
-    inventoryType: 'PITCH_PHOTO_POSITION', positionCode: 'P-01', capacity: 1,
-  }, { admin: true });
-  const PHOTO = photoSpot.body.spot.id;
-  const blockB = await POST(`/api/admin/matches/${MATCH}/inventory`, {
-    inventoryType: 'MEDIA_TRIBUNE', positionCode: 'BLOCK-B',
-    allowedCategories: ['MMC'], minPriorityTier: 3, capacity: 2,
-  }, { admin: true });
-  const BLOCK_B = blockB.body.spot.id;
-  const tierSpot = await POST(`/api/admin/matches/${MATCH}/inventory`, {
-    inventoryType: 'MEDIA_TRIBUNE', positionCode: 'BLOCK-VIP', capacity: 4, minPriorityTier: 1,
-  }, { admin: true });
-  const VIP = tierSpot.body.spot.id;
-
-  // -------------------------------------------------------------------------
-  section('what a client is shown');
-
-  eq('the match list needs a client session', (await GET('/api/matches')).status, 401);
-  eq('a client sees the match', (await GET('/api/matches', { client: T1 })).body.matches.length, 1);
-  eq('...and can filter by date',
-    (await GET('/api/matches?date=2027-01-12', { client: T1 })).body.matches.length, 1);
-  eq('...and a date with no match returns nothing',
-    (await GET('/api/matches?date=2027-02-02', { client: T1 })).body.matches.length, 0);
-
-  const inv1 = await GET(`/api/matches/${MATCH}/inventory`, { client: T1 });
-  eq('a non-photographer is not offered pitch photo positions',
-    inv1.body.inventory.map((s) => s.positionCode).sort(), ['BLOCK-A', 'BLOCK-B', 'BLOCK-VIP']);
-  eq('...and each spot reports its remaining capacity',
-    inv1.body.inventory.find((s) => s.positionCode === 'BLOCK-A').remaining, 2);
-  const inv2 = await GET(`/api/matches/${MATCH}/inventory`, { client: T2 });
-  eq('a photographer is offered all three',
-    inv2.body.inventory.map((s) => s.positionCode).sort(), ['BLOCK-A', 'BLOCK-B', 'BLOCK-VIP', 'P-01']);
-  eq('inventory for an unknown match is not found',
-    sig(await GET('/api/matches/MT-GHOST/inventory', { client: T1 })), [404, 'MATCH_NOT_FOUND']);
-
-  // -------------------------------------------------------------------------
-  section('bookings and every eligibility gate');
-
-  eq('a booking with no position is refused',
-    sig(await POST('/api/bookings', { matchId: MATCH }, { client: T1 })), [400, 'MISSING_FIELDS']);
-  eq('a booking on an unknown match is refused',
-    sig(await POST('/api/bookings', { matchId: 'MT-GHOST', inventoryId: TRIBUNE }, { client: T1 })),
-    [404, 'MATCH_NOT_FOUND']);
-  eq('a booking on an unknown position is refused',
-    sig(await POST('/api/bookings', { matchId: MATCH, inventoryId: 'INV-GHOST' }, { client: T1 })),
-    [404, 'SPOT_NOT_FOUND']);
-
-  const b1 = await POST('/api/bookings', { matchId: MATCH, inventoryId: TRIBUNE }, { client: T1 });
-  eq('an eligible client books a tribune seat', b1.status, 201);
-  eq('...taking the first slot', b1.body.booking.slotIndex, 0);
-  eq('...with the tier snapshotted at booking time', b1.body.booking.prioritySnapshot, 2);
-  eq('the remaining count drops',
-    (await GET(`/api/matches/${MATCH}/inventory`, { client: T1 }))
-      .body.inventory.find((s) => s.positionCode === 'BLOCK-A').remaining, 1);
-
-  eq('the same client cannot take a second seat in the same match',
-    sig(await POST('/api/bookings', { matchId: MATCH, inventoryId: TRIBUNE }, { client: T1 })),
-    [409, 'ALREADY_BOOKED']);
-  eq('...nor another block of the same type they are equally eligible for',
-    sig(await POST('/api/bookings', { matchId: MATCH, inventoryId: BLOCK_B }, { client: T1 })),
-    [409, 'ALREADY_BOOKED']);
-
-  eq('a category outside the allow-list is refused',
-    sig(await POST('/api/bookings', { matchId: MATCH, inventoryId: TRIBUNE }, { client: T2 })),
-    [403, 'CATEGORY_NOT_ELIGIBLE']);
-
-  const b2 = await POST('/api/bookings', { matchId: MATCH, inventoryId: PHOTO }, { client: T2 });
-  eq('a photographer takes the pitch position', b2.status, 201);
-  eq('a photographer may also hold a tribune seat, being a different type',
-    (await POST('/api/bookings', { matchId: MATCH, inventoryId: VIP }, { client: T2 })).status, 201);
-
-  // Filtering the photo position out of the client's list is presentation. The
-  // POST has to refuse it on its own, which is what this checks.
-  await POST('/api/bookings', { matchId: MATCH, inventoryId: PHOTO }, { client: T1 });
-  eq('a non-photographer is refused a pitch position even by direct request',
-    sig(await POST('/api/bookings', { matchId: MATCH, inventoryId: PHOTO }, { client: T1 })),
-    [403, 'PHOTO_BIB_NOT_ELIGIBLE']);
-
-  // Tier 2 cannot reach a tier-1 block. Priority is a RANK: lower is higher.
-  await DEL(`/api/bookings/${b1.body.booking.id}`, { client: T1 });
-  eq('a weaker tier cannot book a higher-priority block',
-    sig(await POST('/api/bookings', { matchId: MATCH, inventoryId: VIP }, { client: T1 })),
-    [403, 'PRIORITY_NOT_ELIGIBLE']);
-
-  const b1b = await POST('/api/bookings', { matchId: MATCH, inventoryId: TRIBUNE }, { client: T1 });
-  eq('the cancelled seat can be re-booked', b1b.status, 201);
-  eq('...reusing the freed slot rather than growing past capacity', b1b.body.booking.slotIndex, 0);
-
-  eq('a client sees only their own bookings',
-    (await GET('/api/bookings', { client: T2 })).body.bookings
-      .every((b) => b.accreditationNumber === ACR_2), true);
-  eq('one client cannot cancel another\'s booking',
-    sig(await DEL(`/api/bookings/${b2.body.booking.id}`, { client: T1 })), [404, 'BOOKING_NOT_FOUND']);
-  eq('cancelling a booking twice is refused',
-    sig(await DEL(`/api/bookings/${b1.body.booking.id}`, { client: T1 })), [404, 'BOOKING_NOT_FOUND']);
-
-  // Capacity: fill the block, then check the overflow answer.
-  await PUT(`/api/admin/client-profiles/${ACR_2}`, { category: 'MMC' }, { admin: true });
-  const login2b = await POST('/api/auth/login', { email: EMAIL_2, accreditationNumber: ACR_2 });
-  await DEL(`/api/bookings/${b2.body.booking.id}`, { client: login2b.body.token });
-  eq('an admin sees every booking',
-    (await GET(`/api/admin/bookings?matchId=${MATCH}`, { admin: true })).body.bookings.length >= 1, true);
-
-  eq('capacity cannot be cut below what is already booked',
-    sig(await PUT(`/api/admin/inventory/${TRIBUNE}`, { capacity: 0 }, { admin: true })), [400, null]);
-  const grow = await PUT(`/api/admin/inventory/${TRIBUNE}`, { capacity: 1 }, { admin: true });
-  eq('capacity may be cut to exactly what is booked', grow.status, 200);
-
-  // Match window: a locked match takes no more bookings.
-  await PUT(`/api/admin/matches/${MATCH}`, { bookingStatus: 'LOCKED' }, { admin: true });
-  eq('a locked match refuses new bookings',
-    sig(await POST('/api/bookings', { matchId: MATCH, inventoryId: VIP }, { client: T2 })),
-    [409, 'MATCH_LOCKED']);
-  await PUT(`/api/admin/matches/${MATCH}`, { bookingStatus: 'OPEN' }, { admin: true });
-
-  // A match that has kicked off takes no more bookings either.
-  await PUT(`/api/admin/matches/${MATCH}`, { kickoffAt: '2020-01-01T12:00:00.000Z' }, { admin: true });
-  eq('a match that has started refuses new bookings',
-    sig(await POST('/api/bookings', { matchId: MATCH, inventoryId: VIP }, { client: T2 })),
-    [409, 'MATCH_STARTED']);
-  await PUT(`/api/admin/matches/${MATCH}`, { kickoffAt: kickoff }, { admin: true });
-
-  // -------------------------------------------------------------------------
-  section('VAPPs and the parking quota');
-
-  eq('a VAPP with no zone is refused',
-    sig(await POST('/api/vapps', { matchId: MATCH }, { client: T1 })), [400, 'ZONE_REQUIRED']);
-  eq('a VAPP on an unknown match is refused',
-    sig(await POST('/api/vapps', { matchId: 'MT-GHOST', parkingZoneCode: 'P1' }, { client: T1 })),
-    [404, 'MATCH_NOT_FOUND']);
-
-  const quota = await PUT('/api/admin/vapps/quotas',
-    { matchId: MATCH, parkingZoneCode: 'p1', category: '', allocatedLimit: 1 }, { admin: true });
-  eq('an admin sets a zone-wide quota', [quota.status, quota.body.quota.allocatedLimit], [200, 1]);
-  eq('a negative quota is refused',
-    (await PUT('/api/admin/vapps/quotas',
-      { matchId: MATCH, parkingZoneCode: 'P1', allocatedLimit: -1 }, { admin: true })).status, 400);
-
-  const v1 = await POST('/api/vapps',
-    { matchId: MATCH, parkingZoneCode: 'P1', vehiclePlate: 'ABC-123', notes: 'crew van' }, { client: T1 });
-  eq('a client requests a permit', [v1.status, v1.body.vapp.status], [201, 'PENDING']);
-  eq('...and the venue is taken from the match, not the request',
-    v1.body.vapp.venueId, venueId);
-  eq('the same client cannot hold two live permits for one match',
-    sig(await POST('/api/vapps', { matchId: MATCH, parkingZoneCode: 'P2' }, { client: T1 })),
-    [409, 'VAPP_ALREADY_ACTIVE']);
-  eq('another client hits the exhausted quota',
-    sig(await POST('/api/vapps', { matchId: MATCH, parkingZoneCode: 'P1' }, { client: T2 })),
-    [409, 'VAPP_QUOTA_EXHAUSTED']);
-
-  eq('an admin sees the pending queue',
-    (await GET(`/api/admin/vapps?status=PENDING&matchId=${MATCH}`, { admin: true })).body.vapps.length, 1);
-  const vDecided = await POST(`/api/admin/vapps/${v1.body.vapp.id}/decision`,
-    { status: 'APPROVED', decisionNote: 'zone P1 bay 14' }, { admin: true });
-  eq('an admin approves it', [vDecided.status, vDecided.body.vapp.status], [200, 'APPROVED']);
-  eq('deciding it twice is refused',
-    sig(await POST(`/api/admin/vapps/${v1.body.vapp.id}/decision`, { status: 'REJECTED' }, { admin: true })),
-    [404, 'VAPP_NOT_PENDING']);
-  eq('an unknown decision is refused',
-    sig(await POST(`/api/admin/vapps/${v1.body.vapp.id}/decision`, { status: 'MAYBE' }, { admin: true })),
-    [400, 'INVALID_STATUS']);
-  eq('an approved permit still counts against the quota',
-    sig(await POST('/api/vapps', { matchId: MATCH, parkingZoneCode: 'P1' }, { client: T2 })),
-    [409, 'VAPP_QUOTA_EXHAUSTED']);
-  eq('an approved permit can no longer be cancelled by the client',
-    sig(await DEL(`/api/vapps/${v1.body.vapp.id}`, { client: T1 })), [404, 'VAPP_NOT_FOUND']);
-
-  await PUT('/api/admin/vapps/quotas',
-    { matchId: MATCH, parkingZoneCode: 'P1', category: '', allocatedLimit: 5 }, { admin: true });
-  const v2 = await POST('/api/vapps', { matchId: MATCH, parkingZoneCode: 'P1' }, { client: T2 });
-  eq('raising the quota lets the next client through', v2.status, 201);
-  eq('one client cannot cancel another\'s permit',
-    sig(await DEL(`/api/vapps/${v2.body.vapp.id}`, { client: T1 })), [404, 'VAPP_NOT_FOUND']);
-  eq('cancelling a pending permit of your own works',
-    (await DEL(`/api/vapps/${v2.body.vapp.id}`, { client: T2 })).status, 200);
-  const v3 = await POST('/api/vapps', { matchId: MATCH, parkingZoneCode: 'P1' }, { client: T2 });
-  eq('...and frees the slot for a fresh request', v3.status, 201);
-
-  // Lowering the quota under a waiting request: approval is checked again.
-  await PUT('/api/admin/vapps/quotas',
-    { matchId: MATCH, parkingZoneCode: 'P1', category: '', allocatedLimit: 1 }, { admin: true });
-  eq('approving past a quota lowered after the request is refused',
-    sig(await POST(`/api/admin/vapps/${v3.body.vapp.id}/decision`, { status: 'APPROVED' }, { admin: true })),
-    [409, 'VAPP_QUOTA_EXHAUSTED']);
-  eq('...and the request stays pending',
-    (await GET(`/api/admin/vapps?status=PENDING&matchId=${MATCH}`, { admin: true })).body.vapps
-      .some((v) => v.id === v3.body.vapp.id), true);
-  await PUT('/api/admin/vapps/quotas',
-    { matchId: MATCH, parkingZoneCode: 'P1', category: '', allocatedLimit: 2 }, { admin: true });
-  eq('...until the quota has room for it',
-    (await POST(`/api/admin/vapps/${v3.body.vapp.id}/decision`, { status: 'APPROVED' }, { admin: true })).status, 200);
-  eq('a client sees only their own permits',
-    (await GET('/api/vapps', { client: T1 })).body.vapps.every((v) => v.accreditationNumber === ACR_1), true);
+  eq('there is no correction request endpoint any more',
+    (await POST('/api/me/profile/corrections', { fieldName: 'organization', requestedValue: 'X' }, { client: T1 })).status, 404);
+  eq('...nor the Hub’s own match list', (await GET('/api/matches', { client: T1 })).status, 404);
+  eq('...nor its own parking permits', (await GET('/api/vapps', { client: T1 })).status, 404);
+  eq('stadium parking needs a session', sig(await GET('/api/me/parking')), [401, 'CLIENT_AUTH_REQUIRED']);
+  const pk = await GET('/api/me/parking', { client: T1 });
+  eq('without the MEO link, parking says so instead of failing', [pk.status, pk.body && pk.body.connected], [200, false]);
+  eq('...and filing a request is refused politely',
+    sig(await POST('/api/me/parking/P01/request', {}, { client: T1 })), [503, 'MEO_OFFLINE']);
 
   // -------------------------------------------------------------------------
   section('news documents (PDF / Word)');
