@@ -176,8 +176,10 @@ in your cloud host's dashboard. **Nothing is required for local file mode.**
 
 ### Railway (recommended)
 
-This repo includes [`railway.json`](railway.json) and a `Dockerfile`, so Railway
-builds and runs the container directly.
+This repo includes a `Dockerfile`, which Railway builds and runs directly, and
+[`.railway/railway.ts`](.railway/railway.ts), the service's infrastructure-as-code
+(health check, start command, region). Preview changes to it with
+`railway config plan` and apply them with `railway config apply`.
 
 1. In [Railway](https://railway.app), create a project → **Deploy from GitHub
    repo** and pick `afc2027-media-hub` (sign in with GitHub the first time — this
@@ -317,7 +319,7 @@ curl -X POST http://localhost:3000/api/vouchers \
 ```
 .
 ├── server.js              # Express app: env, store init, routing, banner
-├── railway.json           # Railway build/deploy config (Dockerfile builder)
+├── .railway/railway.ts    # Railway infrastructure-as-code for the web service
 ├── Dockerfile             # container image (Railway / Fly.io / Cloud Run / …)
 ├── fly.toml               # Fly.io config
 ├── Procfile               # generic PaaS start command
