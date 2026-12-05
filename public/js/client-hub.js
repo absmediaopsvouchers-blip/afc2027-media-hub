@@ -1143,11 +1143,14 @@ function parkingRowHtml(m, canAsk) {
   const r = m.request;
   let side = '';
   let extra = '';
+  let detail = '';
   if (r) {
     const [cls, label] = VAPP_BADGE[r.status] || ['badge-gray', r.status];
     side = `<span class="badge ${cls}">${esc(label)}</span>`;
+    // Plate and AFC's note sit under the match, not beside the badge, where
+    // they would squeeze the match name into a narrow column on a phone.
     const bits = [r.plateNumber, r.decisionNote].filter(Boolean).map(esc).join(' · ');
-    if (bits) extra += `<span class="row-meta">${bits}</span>`;
+    if (bits) detail = `<span class="row-meta">${bits}</span>`;
     if (r.status === 'Pending') extra += `<div class="row-full"><button type="button" class="btn btn-ghost btn-sm" data-cancel-vapp="${esc(m.id)}">${ICONS.close}<span>Withdraw request</span></button></div>`;
   } else if (canAsk && m.window && m.window.state === 'open') {
     side = `<button type="button" class="btn btn-primary btn-sm" data-vapp-for="${esc(m.id)}">${ICONS.map}<span>Request permit</span></button>`;
@@ -1161,6 +1164,7 @@ function parkingRowHtml(m, canAsk) {
       <span class="row-sub">${esc(m.venue || '')}${m.kickoffAt ? ` · ${esc(matchWhen(m.kickoffAt))}` : ''}</span>
       ${r ? '' : `<span class="row-meta">${esc(parkingWindowText(m.window))}</span>`}
       ${r && r.status !== 'Pending' ? '' : (r ? `<span class="row-meta">Sent ${esc(fmtDateTime(r.submittedAt))}</span>` : '')}
+      ${detail}
     </span>
     ${side}
     ${extra}

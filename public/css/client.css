@@ -262,6 +262,9 @@ body { background: var(--bg); }
   padding: 13px 2px;
 }
 .row-wrap { flex-wrap: wrap; }
+/* A long status badge drops under the details on a phone instead of
+   squeezing the match name into a narrow column. */
+.row-wrap > .row-main { flex: 1 1 14rem; }
 .row-top { align-items: flex-start; }
 .row-action { margin-top: 8px; }
 .row-full { flex: 1 0 100%; }
