@@ -20,14 +20,40 @@
    ========================================================================== */
 
 :root {
-  --font-display: 'Barlow Condensed', 'Archivo', 'IBM Plex Sans', system-ui, sans-serif;
-  --bg: #eef1ee;              /* stadium concrete: cool, faintly green */
-  --paper: #f7f8f6;
-  --ink: #14201b;
-  --ink-2: #33423b;
-  --muted: #5b6862;
-  --line: #d6ddd8;
-  --line-2: #e4e9e5;
+  /* Client spec palette (§2): brand navy, metallic gold, cool grey canvas,
+     white cards with a slate hairline. --brand, --bg and --font are only
+     defaults here: the admin's Design Studio values still win (applyTheme sets
+     them inline), so set Brand #141D63, Background #F2F3F7 and font Inter there. */
+  --brand: #141D63;
+  --brand-2: #2a3480;
+  --navy: #141D63;
+  --font: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  /* Condensed display: Oswald for headings, Anton for the few poster titles
+     (Media Hub, Sign in to My Hub, Select a Match) — spec §2 typography. */
+  --font-display: 'Oswald', 'Barlow Condensed', 'Arial Narrow', system-ui, sans-serif;
+  --font-poster: 'Anton', 'Oswald', Impact, 'Arial Narrow', sans-serif;
+
+  --bg: #F2F3F7;
+  --paper: #FFFFFF;
+  --surface: #FFFFFF;
+  --surface-2: #F7F8FB;
+  --ink: #111633;
+  --ink-2: #2f3654;
+  --muted: #5b6277;
+  --line: #E2E8F0;
+  --line-2: #EEF0F5;
+
+  /* Metallic gold: #D8BD6B -> #C4A24C, always a fill with navy text on it. */
+  --gold: #C4A24C;
+  --gold-press: #B08F3D;
+  --gold-soft: #F8F1DE;
+  --gold-line: #E4D29C;
+  --gold-ink: #141D63;
+  --gold-text: #7A6224;
+  --gold-metallic: linear-gradient(135deg, #D8BD6B 0%, #C4A24C 100%);
+  --gold-btn: linear-gradient(135deg, #D8BD6B 0%, #C4A24C 100%);
+  --gold-btn-hover: linear-gradient(135deg, #E0C77A 0%, #CBAB55 100%);
+
   --turf: #12784a;            /* free / available / ready */
   --turf-soft: #e1f2e8;
   --signal: #c2322b;          /* taken / declined */
@@ -67,7 +93,7 @@ body { background: var(--bg); }
 .card, .card-gold {
   background: var(--paper);
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: 16px;
   box-shadow: none;
 }
 .card::before { display: none; }
@@ -81,16 +107,42 @@ body { background: var(--bg); }
 }
 .badge svg { width: 14px; height: 14px; }
 
-.btn { border-radius: 10px; }
-.btn-primary { box-shadow: none; }
-.input, .select, .textarea { background: #fff; }
+.btn { border-radius: 12px; min-height: 44px; }
+.btn-primary { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .35); color: var(--gold-ink); }
+.btn-primary:hover:not([disabled]) { background: var(--gold-btn-hover); }
+.input, .select, .textarea { background: #fff; font-size: 16px; min-height: 44px; } /* 16px: no iOS focus zoom */
+
+/* ---- poster titles: Anton, uppercase (spec §2) --------------------------
+   Anton ships one weight, so these stay at 400 rather than a faux bold. */
+.brand-title,
+.hub-login-title,
+.mcards-head .hub-h,
+.page-head h1 {
+  font-family: var(--font-poster);
+  font-weight: 400;
+  text-transform: uppercase;
+  letter-spacing: .015em;
+}
 
 /* ---- bottom nav: a gold underline marks "you are here" ----------------- */
 .bottomnav { background: var(--paper); border-top: 1px solid var(--line); box-shadow: none; }
 .bottomnav button.active svg { background: transparent; box-shadow: none; color: var(--ink); }
+/* Five tabs share a 375px bar (spec §2): News | PCR Info | Shuttles | My Hub |
+   Tournament Info. Each takes an equal share; a long label wraps to two
+   centred lines instead of pushing the bar into a scroll. Past ~5 tabs the
+   64px floor makes the bar scroll as before. */
+:root { --bottomnav-h: 76px; }   /* fits a two-line label */
+.bottomnav button {
+  flex: 1 1 0; min-width: 64px;
+  padding: 7px 2px 9px; gap: 3px;
+  font-size: .7rem; line-height: 1.15; letter-spacing: 0;
+}
+.bottomnav button > span { max-width: 100%; text-align: center; overflow-wrap: anywhere; }
+.bottomnav button svg { width: 22px; height: 22px; padding: 4px 10px; }
+.bottomnav button.active { color: var(--navy); font-weight: 700; }
 .bottomnav button.active::before {
-  top: auto; bottom: calc(env(safe-area-inset-bottom, 0px) + 3px);
-  height: 3px; border-radius: 2px; background: var(--gold);
+  top: auto; bottom: calc(env(safe-area-inset-bottom, 0px) + 2px);
+  width: 28px; height: 3px; border-radius: 2px; background: #C4A24C;
 }
 
 /* Day headings in the feeds: the date in the signage face. */
@@ -116,7 +168,7 @@ body { background: var(--bg); }
   background: var(--brand);
 }
 .hub-login-pass .pass-hole { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); }
-.hub-login-title { font-family: var(--font-display); font-size: 2rem; font-weight: 700; line-height: 1; margin: 18px 0 8px; }
+.hub-login-title { font-size: 2.1rem; line-height: 1.02; margin: 18px 0 8px; } /* Anton, set with the poster titles */
 .hub-login-sub { color: var(--muted); margin: 0 0 18px; max-width: 46ch; }
 .hub-login-help { display: flex; gap: 8px; color: var(--muted); font-size: .88rem; margin: 14px 0 0; }
 .hub-login-help svg { width: 16px; height: 16px; flex: none; margin-top: 3px; }

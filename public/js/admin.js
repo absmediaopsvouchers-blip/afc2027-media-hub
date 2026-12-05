@@ -2273,11 +2273,12 @@ const TAB_TYPE_LABEL = { 'static': 'Static', 'feed': 'Feed', 'external-link': 'L
 
 // Built-in client-app tabs — must mirror the TABS list in public/js/app.js.
 // Admins can rename, reorder or hide these, but not delete them.
+// (Meal vouchers moved into My Hub, so there is no Voucher tab any more.)
 const BUILT_IN_TABS = [
-  { id: 'voucher', defaultLabel: 'Voucher' },
-  { id: 'press', defaultLabel: 'Press' },
   { id: 'news', defaultLabel: 'News' },
-  { id: 'transport', defaultLabel: 'Transport' },
+  { id: 'press', defaultLabel: 'PCR Info' },
+  { id: 'transport', defaultLabel: 'Shuttles' },
+  { id: 'me', defaultLabel: 'My Hub' },
 ];
 
 async function renderAppTabsMgr() {
@@ -2310,7 +2311,7 @@ async function renderAppTabsMgr() {
   await Promise.all([loadBuiltInTabs(), loadAppTabs()]);
 }
 
-const DEFAULT_BUILT_IN_ICON = { voucher: 'ticket', press: 'mic', news: 'news', transport: 'bus' };
+const DEFAULT_BUILT_IN_ICON = { news: 'news', press: 'mic', transport: 'bus', me: 'users' };
 
 async function loadBuiltInTabs() {
   try {

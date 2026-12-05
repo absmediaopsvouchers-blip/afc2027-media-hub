@@ -479,9 +479,9 @@ function langChips(codes) {
 // Design Studio → Languages, stored in THEME.uiStrings. The app shows English
 // as the primary line and the admin-chosen second language stacked underneath.
 const UI_STRINGS = {
-  'tab.press':        { en: 'Press',            ar: 'الصحافة' },
+  'tab.press':        { en: 'PCR Info',         ar: 'الصحافة' },
   'tab.news':         { en: 'News',             ar: 'الأخبار' },
-  'tab.transport':    { en: 'Transport',        ar: 'النقل' },
+  'tab.transport':    { en: 'Shuttles',         ar: 'النقل' },
   'tab.me':           { en: 'My Hub',           ar: 'حسابي' },
 
   'meals.email.label':{ en: 'Accredited email address', ar: 'البريد الإلكتروني المعتمد' },

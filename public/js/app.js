@@ -1,9 +1,9 @@
 'use strict';
 
 /* =============================================================================
-   Media Client app — four tabs:
-     1. Press Conferences      2. News & Media Updates
-     3. Transport & Shuttles   4. My Hub (sign-in: meals, match tickets,
+   Media Client app — four built-in tabs:
+     1. News & Media Updates   2. PCR Info (press conferences)
+     3. Shuttles (transport)   4. My Hub (sign-in: meals, match tickets,
                                   parking, profile — see client-hub.js)
    ========================================================================== */
 
@@ -11,10 +11,12 @@
 // via Design Studio → App Tabs; the overrides live in THEME.builtInTabs and
 // are merged into the render below. Icons and route ids stay fixed so the
 // hash-driven navigation keeps working across renames.
+// Default order and names follow the client spec's bottom bar:
+//   News | PCR Info | Shuttles | My Hub | Tournament Info (an admin custom tab).
 const TABS = [
-  { id: 'press', label: 'Press', icon: 'mic' },
   { id: 'news', label: 'News', icon: 'news' },
-  { id: 'transport', label: 'Transport', icon: 'bus' },
+  { id: 'press', label: 'PCR Info', icon: 'mic' },
+  { id: 'transport', label: 'Shuttles', icon: 'bus' },
   // My Hub is the Client Hub: meal vouchers, match tickets, parking permits and
   // the accreditation profile. It renders a sign-in card of its own until the
   // journalist signs in with the email + accreditation pair, so it is always
