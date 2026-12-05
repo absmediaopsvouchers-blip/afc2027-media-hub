@@ -49,14 +49,34 @@ test('MT seat map: the KAS drawing, taken and blocked seats both just unavailabl
   fresh();
   const s = await tickets.seatsForClient(press, 'M01');
   assert.equal(s.zone, 'MT');
-  assert.ok(s.map && s.map.desks.length > 50, 'the stadium drawing');
-  const seat = (local) => s.map.desks.flatMap((d) => d.seats).find((x) => x.local === local);
+  const desks = s.map.bays.flatMap((b) => b.rows.flat());
+  assert.equal(desks.length, 112, 'every desk of the KAS drawing, TV desks included');
+  const seat = (local) => desks.flatMap((d) => d.seats).find((x) => x.local === local);
+  assert.deepEqual(Object.keys(seat('MT-D017-A')).sort(), ['isAvailable', 'letter', 'local']);
   assert.equal(seat('MT-D017-A').isAvailable, false); // someone holds it
   assert.equal(seat('MT-D017-B').isAvailable, false); // blocked
   assert.equal(seat('MT-D017-C').isAvailable, true);
   // No desk telemetry: no count of what is left, no reason a seat is out.
   assert.equal('freeCount' in s, false);
   assert.equal(JSON.stringify(s).includes('"state"'), false);
+});
+
+test('MT map: KAS splits into four bays at the stair aisles, rows from the field out', async () => {
+  fresh();
+  const s = await tickets.seatsForClient(press, 'M01');
+  const bays = s.map.bays;
+  assert.deepEqual(bays.map((b) => b.name), ['Left Bay', 'Center-Left', 'Center-Right', 'Right Bay']);
+  const rows = (b) => b.rows.map((r) => r.map((d) => d.n));
+  // Each row reads left to right as the desks sit in the stand.
+  assert.deepEqual(rows(bays[0]).slice(0, 2), [[62, 61, 60, 59], [70, 69, 68, 67, 66]]);
+  assert.deepEqual(rows(bays[1])[0], [58, 57]);
+  assert.deepEqual(rows(bays[2])[1], [14, 13, 12]);
+  assert.deepEqual(rows(bays[3])[0], [4, 3, 2, 1]);
+  // TV desks are on the map but never bookable.
+  const tv = bays[1].rows.flat().find((d) => d.n === 73);
+  assert.ok(tv.seats.every((x) => x.isAvailable === false));
+  // Desk positions are relative to their bay.
+  for (const b of bays) for (const d of b.rows.flat()) assert.ok(d.x >= 0 && d.x + d.w <= b.width + 1, `desk ${d.n} inside ${b.name}`);
 });
 
 test('PPP seat map: the pitch positions by side', async () => {

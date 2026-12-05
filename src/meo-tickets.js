@@ -211,6 +211,45 @@ async function listForClient(client, now = Date.now()) {
   return { connected: true, enabled: true, zone, role, matches };
 }
 
+const BAY_GAP = 100;   // drawing units: an aisle between bays is wider than this
+const ROW_GAP = 45;    // a new desk row starts when the desk centre drops this far
+const BAY_NAMES_4 = ['Left Bay', 'Center-Left', 'Center-Right', 'Right Bay'];
+
+/**
+ * The tribune as the client map draws it: bays (split at the stair aisles,
+ * found as the wide gaps between desk columns) and, inside each bay, rows of
+ * desks from the field outwards, each desk left to right. The drawing's own
+ * coordinates decide it all, so a stadium with another layout works unchanged.
+ * Each desk keeps `x` (its left edge from the bay's left edge) and `w`, in
+ * drawing units, so the map can keep a desk where it sits in its row.
+ */
+function tribuneBays(desks) {
+  const byX = [...desks].sort((a, b) => a.cx - b.cx);
+  const groups = [];
+  for (const d of byX) {
+    const g = groups[groups.length - 1];
+    if (g && d.cx - g.maxCx <= BAY_GAP) { g.desks.push(d); g.maxCx = d.cx; } else groups.push({ desks: [d], maxCx: d.cx });
+  }
+  const bays = groups.map((g, i) => {
+    const x0 = Math.min(...g.desks.map((d) => d.cx - d.w / 2));
+    const x1 = Math.max(...g.desks.map((d) => d.cx + d.w / 2));
+    const rows = [];
+    for (const d of [...g.desks].sort((a, b) => a.cy - b.cy)) {
+      const r = rows[rows.length - 1];
+      if (r && d.cy - r.cy <= ROW_GAP) r.desks.push(d); else rows.push({ cy: d.cy, desks: [d] });
+    }
+    return {
+      id: `bay${i + 1}`,
+      name: groups.length === 4 ? BAY_NAMES_4[i] : `Bay ${i + 1}`,
+      width: Math.round(x1 - x0),
+      rows: rows.map((r) => r.desks.sort((a, b) => a.cx - b.cx).map((d) => ({
+        n: d.n, x: Math.round(d.cx - d.w / 2 - x0), w: Math.round(d.w), seats: d.seats,
+      }))),
+    };
+  });
+  return { bays };
+}
+
 /**
  * The seats of the client's zone at one match, as the desk map shows them.
  * MT: the stadium drawing (when there is one) with each desk seat's state.
@@ -239,15 +278,10 @@ async function seatsForClient(client, matchId) {
   if (zone === 'MT') {
     const layout = await layoutFor(code);
     if (layout) {
-      out.map = {
-        width: layout.width,
-        height: layout.height,
-        backdrop: layout.backdrop,
-        desks: layout.desks.map((d) => ({
-          n: d.n, cx: d.cx, cy: d.cy, w: d.w, h: d.h, rot: d.rot,
-          seats: d.seats.map((s) => ({ letter: s.letter, local: s.local, cx: s.cx, cy: s.cy, w: s.w, h: s.h, rot: s.rot, isAvailable: isAvailable(s.local) })),
-        })),
-      };
+      out.map = tribuneBays(layout.desks.map((d) => ({
+        n: d.n, cx: d.cx, cy: d.cy, w: d.w,
+        seats: d.seats.map((s) => ({ letter: s.letter, local: s.local, isAvailable: isAvailable(s.local) })),
+      })));
     } else {
       // No drawing for this stadium: the plain desk grid, as the desks see it.
       const { mtDesks } = A.matchInventory(match);

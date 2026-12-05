@@ -634,7 +634,7 @@ async function withdrawTicketRequest(matchId) {
 /* ---- the seat picker --------------------------------------------------------- */
 
 async function openSeatPicker(matchId) {
-  hubState.pick = { matchId, desk: null, seat: '', view: 'map', zoom: 1 };
+  hubState.pick = { matchId, seat: '', view: 'map', zoom: 1 };
   const el = hubBody();
   el.innerHTML = loadingHtml();
   scrollViewTop();
@@ -666,8 +666,8 @@ function renderSeatPicker() {
   let body = '';
   if (S.zone === 'MT') {
     const toggle = S.map ? `<div class="mini-seg" role="tablist">
-      <button type="button" data-view="map" class="${P.view === 'map' ? 'on' : ''}" role="tab" aria-selected="${P.view === 'map'}">Stadium map</button>
-      <button type="button" data-view="list" class="${P.view === 'list' ? 'on' : ''}" role="tab" aria-selected="${P.view === 'list'}">Desk list</button>
+      <button type="button" data-view="map" class="${P.view === 'map' ? 'on' : ''}" role="tab" aria-selected="${P.view === 'map'}">${ICONS.map}<span>Map</span></button>
+      <button type="button" data-view="list" class="${P.view === 'list' ? 'on' : ''}" role="tab" aria-selected="${P.view === 'list'}">☰ <span>List view</span></button>
     </div>` : '';
     body = toggle + (P.view === 'map' && S.map ? tribuneMapHtml(S) : deskListHtml(S));
   } else {
@@ -690,48 +690,80 @@ function renderSeatPicker() {
     <div class="pick-bar" id="pick-bar">${pickBarHtml(S)}</div>`;
 
   document.getElementById('pick-back').addEventListener('click', closeSeatPicker);
-  el.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => { P.view = b.dataset.view; P.desk = null; renderSeatPicker(); }));
+  el.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => { P.view = b.dataset.view; renderSeatPicker(); }));
   wireSeatPicker(S);
 }
 
-/* MT: the stadium drawing. Desks are the tap targets (a seat is too small to
-   hit on a phone); the chosen desk's seats then open as big buttons below. */
+/* MT: the tribune as a seat grid, bay by bay (spec §3.4). Every desk shows its
+   own A/B/C seats so a client sees at a glance where the free seats are, and
+   taps the seat itself. Rows run from the field outwards; inside a row a desk
+   keeps its place from the stadium drawing (x, w in drawing units), and stair
+   aisles separate the bays. */
+const TM_K = 0.82;           // px per drawing unit at zoom 1
+const TM_ROW_H = 66;         // px per desk row at zoom 1
+
 function tribuneMapHtml(S) {
   const P = hubState.pick;
-  const M = S.map;
-  const desks = M.desks.map((d) => {
-    const st = d.seats.some((s) => s.isAvailable) ? 'free' : 'off';
-    const chosen = P.desk === d.n;
-    const seats = d.seats.map((s) => `<rect class="tm-seat st-${s.isAvailable ? 'free' : 'off'}${P.seat === `${S.venueCode}-${s.local}` ? ' st-on' : ''}"
-        x="${s.cx - s.w / 2}" y="${s.cy - s.h / 2}" width="${s.w}" height="${s.h}" rx="2"
-        transform="rotate(${s.rot} ${s.cx} ${s.cy})"/>`).join('');
-    return `<g class="tm-desk st-${st}${chosen ? ' chosen' : ''}" ${st === 'free' ? `data-desk="${d.n}" tabindex="0" role="button"` : 'aria-hidden="true"'}
-        aria-label="Desk ${d.n}, seats available">
-      <g transform="translate(${d.cx} ${d.cy}) rotate(${d.rot})">
-        <rect class="tm-desk-box" x="${-d.w / 2}" y="${-d.h / 2}" width="${d.w}" height="${d.h}" rx="4"/>
-        <text class="tm-desk-n" text-anchor="middle" dominant-baseline="central">${d.n}</text>
-      </g>${seats}</g>`;
-  }).join('');
   const zoom = P.zoom || 1;
-  return `<div class="tm-tools">
-      <button type="button" class="btn btn-ghost btn-sm" data-zoom="-1" aria-label="Zoom out">−</button>
-      <button type="button" class="btn btn-ghost btn-sm" data-zoom="1" aria-label="Zoom in">+</button>
-      <span class="fine">Tap a yellow desk, then pick its seat.</span>
+  const bays = S.map.bays.map((bay) => {
+    const rows = bay.rows.map((row) => `<div class="tm-row">${row.map((d) => {
+      const open = d.seats.some((x) => x.isAvailable);
+      const cells = d.seats.map((x) => {
+        const code = `${S.venueCode}-${x.local}`;
+        const on = P.seat === code;
+        if (!x.isAvailable) return `<span class="tm-cell st-off" aria-label="${esc(seatLabel(code))}: unavailable">${esc(x.letter)}</span>`;
+        return `<button type="button" class="tm-cell st-free${on ? ' st-on' : ''}" data-seat="${esc(code)}" aria-pressed="${on}"
+          aria-label="${esc(seatLabel(code))}">${on ? '✓' : esc(x.letter)}</button>`;
+      }).join('');
+      return `<div class="tm-desk st-${open ? 'free' : 'off'}" style="left:${Math.round(d.x * TM_K)}px;width:${Math.round(d.w * TM_K) - 6}px">
+        <span class="tm-desk-n">${d.n}</span><span class="tm-cells">${cells}</span></div>`;
+    }).join('')}</div>`).join('');
+    return `<section class="tm-bay" id="tm-${esc(bay.id)}" aria-label="${esc(bay.name)}" style="width:${Math.round(bay.width * TM_K)}px">
+      <div class="tm-rows" style="height:${bay.rows.length * TM_ROW_H}px">${rows}</div></section>`;
+  }).join('<div class="tm-aisle" aria-hidden="true"></div>');
+  return `<div class="tm-chips" role="group" aria-label="Jump to a bay">
+      ${S.map.bays.map((b) => `<button type="button" class="tm-chip" data-bay="tm-${esc(b.id)}">${esc(b.name)}</button>`).join('')}
     </div>
-    <div class="tm-scroll" id="tm-scroll">
-      <svg class="tm" viewBox="0 0 ${M.width} ${M.height}" style="width:${Math.round(220 * zoom)}%" role="group" aria-label="Media Tribune map">
-        <rect x="0" y="0" width="${M.width}" height="22" class="tm-pitch"/>
-        <text x="${M.width / 2}" y="16" text-anchor="middle" class="tm-pitch-t">FIELD OF PLAY</text>
-        ${M.backdrop ? `<path d="${esc(M.backdrop)}" class="tm-backdrop"/>` : ''}
-        ${desks}
-      </svg>
+    <div class="tm-frame">
+      <div class="tm-scroll" id="tm-scroll">
+        <div class="tm-canvas" style="zoom:${zoom}">
+          <div class="tm-field">FIELD OF PLAY</div>
+          <div class="tm-bays">${bays}</div>
+        </div>
+      </div>
+      <div class="tm-zoom" role="group" aria-label="Zoom">
+        <button type="button" data-zoom="1" aria-label="Zoom in">+</button>
+        <button type="button" data-zoom="-1" aria-label="Zoom out">−</button>
+        <button type="button" data-zoom="fit" aria-label="Fit the whole tribune">Fit</button>
+      </div>
     </div>`;
+}
+
+/** Scroll the map so a bay sits at its left edge. */
+function jumpToBay(id) {
+  const sc = document.getElementById('tm-scroll');
+  const bay = document.getElementById(id);
+  if (!sc || !bay) return;
+  const dx = bay.getBoundingClientRect().left - sc.getBoundingClientRect().left - 8;
+  sc.scrollTo({ left: sc.scrollLeft + dx, top: 0, behavior: 'smooth' });
+}
+
+const TM_AISLE = 18;          // px between bays at zoom 1 (keep in step with .tm-aisle)
+const TM_PAD = 48;            // .tm-canvas margin + padding, both sides
+
+/** The zoom at which the whole tribune fits the map's width. */
+function tribuneFitZoom(S) {
+  const sc = document.getElementById('tm-scroll');
+  if (!sc) return 1;
+  const natural = S.map.bays.reduce((w, b) => w + Math.round(b.width * TM_K), 0)
+    + TM_AISLE * (S.map.bays.length - 1) + TM_PAD;
+  return Math.max(0.2, Math.min(1, Math.floor(((sc.clientWidth - 4) / natural) * 100) / 100));
 }
 
 function deskListHtml(S) {
   const P = hubState.pick;
   const desks = S.map
-    ? S.map.desks.map((d) => ({ n: d.n, seats: d.seats }))
+    ? S.map.bays.flatMap((b) => b.rows.flat()).map((d) => ({ n: d.n, seats: d.seats }))
     : (S.grid || []);
   const open = desks.filter((d) => d.seats.some((s) => s.isAvailable)).sort((a, b) => a.n - b.n);
   if (!open.length) return emptyHtml('No desk seats are available for this match. Send the request without a seat to join the queue.');
@@ -769,13 +801,7 @@ function pitchHtml(S) {
 
 function pickBarHtml(S) {
   const P = hubState.pick;
-  let chooser = '';
-  if (S.zone === 'MT' && P.view === 'map' && P.desk != null && S.map) {
-    const d = S.map.desks.find((x) => x.n === P.desk);
-    if (d) chooser = `<div class="pick-desk"><span>Desk ${d.n}</span>${d.seats.map((s) => seatButtonHtml(S, s.local, s.letter, s.isAvailable)).join('')}</div>`;
-  }
-  return `${chooser}
-    <div class="pick-choice">
+  return `<div class="pick-choice">
       <div class="pick-choice-v">${P.seat ? `<strong>${esc(seatLabel(P.seat))}</strong>` : '<strong>Any free seat</strong>'}
         <small>${P.seat ? '<button type="button" class="link-btn" id="pick-clear">Clear</button>' : 'or choose one above'}</small></div>
       <button type="button" class="btn btn-primary" id="pick-send">${ICONS.check}<span>${tHtml('tickets.request')}</span></button>
@@ -787,29 +813,18 @@ function pickBarHtml(S) {
 function wireSeatPicker(S) {
   const P = hubState.pick;
   const body = document.getElementById('pick-body');
-  const repaintBar = () => {
-    const notes = (document.getElementById('pick-notes') || {}).value || '';
-    document.getElementById('pick-bar').innerHTML = pickBarHtml(S);
-    document.getElementById('pick-notes').value = notes;
-    wirePickBar(S);
-  };
-  const chooseDesk = (n) => {
-    P.desk = n;
-    body.querySelectorAll('.tm-desk').forEach((g) => g.classList.toggle('chosen', Number(g.dataset.desk) === n));
-    repaintBar();
-    document.getElementById('pick-bar').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  };
   body.addEventListener('click', (e) => {
     const seat = e.target.closest('[data-seat]');
     if (seat) { P.seat = P.seat === seat.dataset.seat ? '' : seat.dataset.seat; renderSeatPickerKeepScroll(); return; }
-    const desk = e.target.closest('[data-desk]');
-    if (desk) chooseDesk(Number(desk.dataset.desk));
+    const chip = e.target.closest('[data-bay]');
+    if (chip) { jumpToBay(chip.dataset.bay); return; }
     const z = e.target.closest('[data-zoom]');
-    if (z) { P.zoom = Math.min(3, Math.max(0.6, (P.zoom || 1) + Number(z.dataset.zoom) * 0.4)); renderSeatPickerKeepScroll(); }
-  });
-  body.addEventListener('keydown', (e) => {
-    const desk = e.target.closest('[data-desk]');
-    if (desk && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); chooseDesk(Number(desk.dataset.desk)); }
+    if (z) {
+      P.zoom = z.dataset.zoom === 'fit'
+        ? tribuneFitZoom(S)
+        : Math.min(2, Math.max(0.2, Math.round(((P.zoom || 1) * (Number(z.dataset.zoom) > 0 ? 1.25 : 0.8)) * 100) / 100));
+      renderSeatPickerKeepScroll();
+    }
   });
   wirePickBar(S);
 }
