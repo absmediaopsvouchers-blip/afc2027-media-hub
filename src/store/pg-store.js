@@ -362,6 +362,13 @@ async function migrateHubFeatures() {
     );
     CREATE INDEX IF NOT EXISTS idx_client_sessions_acr ON client_sessions (accreditation_number);
 
+    CREATE TABLE IF NOT EXISTS client_credentials (
+      accreditation_number TEXT PRIMARY KEY,
+      password_hash        TEXT NOT NULL,
+      password_salt        TEXT NOT NULL,
+      updated_at           TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+
     CREATE TABLE IF NOT EXISTS profile_correction_requests (
       id                   TEXT PRIMARY KEY,
       accreditation_number TEXT NOT NULL,
@@ -1869,6 +1876,43 @@ async function pruneClientSessions(nowIso) {
   await q('DELETE FROM client_sessions WHERE expires_at <= $1', [nowIso || new Date().toISOString()]);
 }
 
+// ---- client credentials (Client Hub passwords) -----------------------------
+
+async function getClientCredential(accreditationNumber) {
+  const { rows } = await q('SELECT * FROM client_credentials WHERE accreditation_number = $1', [String(accreditationNumber || '').trim()]);
+  const r = rows[0];
+  return r
+    ? { accreditationNumber: r.accreditation_number, passwordHash: r.password_hash, passwordSalt: r.password_salt, updatedAt: iso(r.updated_at) }
+    : null;
+}
+
+async function setClientCredential(c) {
+  const row = {
+    accreditationNumber: String(c.accreditationNumber || '').trim(),
+    passwordHash: c.passwordHash,
+    passwordSalt: c.passwordSalt,
+    updatedAt: c.updatedAt || new Date().toISOString(),
+  };
+  await q(
+    `INSERT INTO client_credentials (accreditation_number, password_hash, password_salt, updated_at)
+     VALUES ($1,$2,$3,$4)
+     ON CONFLICT (accreditation_number) DO UPDATE
+       SET password_hash = EXCLUDED.password_hash, password_salt = EXCLUDED.password_salt, updated_at = EXCLUDED.updated_at`,
+    [row.accreditationNumber, row.passwordHash, row.passwordSalt, row.updatedAt]
+  );
+  return row;
+}
+
+async function deleteClientCredential(accreditationNumber) {
+  const { rowCount } = await q('DELETE FROM client_credentials WHERE accreditation_number = $1', [String(accreditationNumber || '').trim()]);
+  return rowCount > 0;
+}
+
+async function deleteClientSessionsByAcr(accreditationNumber) {
+  const { rowCount } = await q('DELETE FROM client_sessions WHERE accreditation_number = $1', [String(accreditationNumber || '').trim()]);
+  return rowCount || 0;
+}
+
 // ---- profile correction requests -------------------------------------------
 
 async function createProfileCorrectionRequest(request) {
@@ -2684,6 +2728,10 @@ module.exports = {
   getClientSession,
   deleteClientSession,
   pruneClientSessions,
+  getClientCredential,
+  setClientCredential,
+  deleteClientCredential,
+  deleteClientSessionsByAcr,
   createProfileCorrectionRequest,
   listProfileCorrectionRequests,
   decideProfileCorrectionRequest,

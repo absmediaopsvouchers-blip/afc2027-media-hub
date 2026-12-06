@@ -996,6 +996,46 @@ async function pruneClientSessions(nowIso) {
   if (data.clientSessions.length !== before) persist();
 }
 
+// ---- client credentials (Client Hub passwords) -----------------------------
+// Kept apart from clientProfiles, which a MEO sync rewrites whole.
+
+async function getClientCredential(accreditationNumber) {
+  const acr = String(accreditationNumber || '').trim();
+  return (data.clientCredentials || []).find((r) => r.accreditationNumber === acr) || null;
+}
+
+async function setClientCredential(c) {
+  if (!data.clientCredentials) data.clientCredentials = [];
+  const row = {
+    accreditationNumber: String(c.accreditationNumber || '').trim(),
+    passwordHash: c.passwordHash,
+    passwordSalt: c.passwordSalt,
+    updatedAt: c.updatedAt || new Date().toISOString(),
+  };
+  data.clientCredentials = data.clientCredentials.filter((r) => r.accreditationNumber !== row.accreditationNumber);
+  data.clientCredentials.push(row);
+  persist();
+  return row;
+}
+
+async function deleteClientCredential(accreditationNumber) {
+  const acr = String(accreditationNumber || '').trim();
+  const before = (data.clientCredentials || []).length;
+  data.clientCredentials = (data.clientCredentials || []).filter((r) => r.accreditationNumber !== acr);
+  if (data.clientCredentials.length === before) return false;
+  persist();
+  return true;
+}
+
+async function deleteClientSessionsByAcr(accreditationNumber) {
+  const acr = String(accreditationNumber || '').trim();
+  const before = (data.clientSessions || []).length;
+  data.clientSessions = (data.clientSessions || []).filter((r) => r.accreditationNumber !== acr);
+  const removed = before - data.clientSessions.length;
+  if (removed) persist();
+  return removed;
+}
+
 async function createProfileCorrectionRequest(request) {
   const r = request || {};
   const rows = coll('profileCorrectionRequests');
@@ -1725,6 +1765,10 @@ module.exports = {
   getClientSession,
   deleteClientSession,
   pruneClientSessions,
+  getClientCredential,
+  setClientCredential,
+  deleteClientCredential,
+  deleteClientSessionsByAcr,
   createProfileCorrectionRequest,
   listProfileCorrectionRequests,
   decideProfileCorrectionRequest,

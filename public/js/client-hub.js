@@ -4,8 +4,11 @@
    My Hub — the signed-in part of the Media Client app.
    -----------------------------------------------------------------------------
    Everything here is behind a client session (ClientAuth), issued by
-   POST /api/auth/login for an email + accreditation pair matched together
-   against the MEO roster. Four sections under the credential pass:
+   POST /api/auth/login. A client's first sign-in is an email + accreditation
+   pair matched together against the MEO roster, followed straight away by
+   creating a password (POST /api/me/password); after that, email + password
+   is the login and the accreditation number no longer works. A forgotten
+   password is reset by an admin only. Four sections under the credential pass:
 
      Meals    today's meal vouchers (QR), and a new one — vouchers exist only
               here; the server issues them for the session's own accreditation
@@ -116,6 +119,14 @@ function hubErr(e) {
     renderMe();
     return;
   }
+  // The session exists but no password does yet (e.g. cached from before):
+  // ask for one instead of reporting an error.
+  if (e && e.code === 'PASSWORD_SETUP_REQUIRED') {
+    const s = ClientAuth.session();
+    if (s) ClientAuth.set({ ...s, passwordSetupRequired: true });
+    renderMe();
+    return;
+  }
   toast((e && e.message) || 'Something went wrong.', 'error');
 }
 
@@ -126,6 +137,10 @@ function hubErr(e) {
 async function renderMe() {
   hubStopPolling();
   if (!ClientAuth.signedIn()) { renderHubLogin(); return; }
+  // Signed in with the accreditation number but no password yet: nothing else
+  // opens until one is created (the server refuses every other call too).
+  const sess = ClientAuth.session();
+  if (sess && sess.passwordSetupRequired) { renderHubSetPassword(); return; }
 
   const p = hubState.profile || ClientAuth.profile() || {};
   view().innerHTML = hubPassHtml(p) + hubSectionNav() + `<div id="hub-body" class="hub-body">${loadingHtml()}</div>`;
@@ -139,55 +154,150 @@ async function renderMe() {
 
 /* ---- sign in --------------------------------------------------------------- */
 
+// Which credential the sign-in card asks for. Email + password is the normal
+// login; email + accreditation number is only for a client's first sign-in (or
+// the one after an admin reset). The card opens on the password form once this
+// device has seen a password set, and on the accreditation form before that.
+const HUB_PW_SET_KEY = 'mh.client.pwset';
+const hubLogin = { mode: null };
+
+function hubLoginMode() {
+  if (hubLogin.mode) return hubLogin.mode;
+  let known = false;
+  try { known = localStorage.getItem(HUB_PW_SET_KEY) === '1'; } catch (e) { /* storage may be blocked */ }
+  return known ? 'password' : 'acr';
+}
+
 function renderHubLogin(errorMsg) {
   const email = localStorage.getItem(EMAIL_KEY) || '';
+  const mode = hubLoginMode();
+  const secretField = mode === 'password'
+    ? `<div class="field"><label for="hub-secret">${tHtml('me.password.label')}</label>
+        <input class="input" id="hub-secret" type="password" autocomplete="current-password"></div>`
+    : `<div class="field"><label for="hub-secret">${tHtml('me.acr.label')}</label>
+        <input class="input mono" id="hub-secret" autocomplete="off" autocapitalize="characters" spellcheck="false"
+               placeholder="As printed on your accreditation"></div>`;
   view().innerHTML = `
     <section class="hub-login">
       <div class="hub-login-pass" aria-hidden="true"><span class="pass-hole"></span></div>
       <h1 class="hub-login-title">${tHtml('me.login.title')}</h1>
-      <p class="hub-login-sub">${tHtml('me.login.sub')}</p>
+      <p class="hub-login-sub">${tHtml(mode === 'password' ? 'me.login.sub' : 'me.login.sub.acr')}</p>
       ${errorMsg ? errorHtml(errorMsg) : ''}
       <div class="field"><label for="hub-email">${tHtml('meals.email.label')}</label>
-        <input class="input" id="hub-email" type="email" inputmode="email" autocomplete="email"
+        <input class="input" id="hub-email" type="email" inputmode="email" autocomplete="username"
                value="${esc(email)}" placeholder="name@agency.com"></div>
-      <div class="field"><label for="hub-acr">${tHtml('me.acr.label')}</label>
-        <input class="input mono" id="hub-acr" autocomplete="off" autocapitalize="characters" spellcheck="false"
-               placeholder="As printed on your accreditation"></div>
+      ${secretField}
       <button class="btn btn-primary btn-block" id="hub-signin">${ICONS.lock}<span>${tHtml('me.signin')}</span></button>
-      <p class="hub-login-help">${ICONS.info}<span>Both must match your accreditation record. If they don’t, the Media Welcome desk at the MMC or the stadium can help.</span></p>
+      <button type="button" class="link-btn hub-login-switch" id="hub-login-switch">
+        ${tHtml(mode === 'password' ? 'me.login.useAcr' : 'me.login.usePassword')}</button>
+      <p class="hub-login-help" id="hub-login-forgot">${ICONS.info}<span>${tHtml('me.login.forgot')}</span></p>
     </section>`;
-  const submit = () => doHubLogin();
+  const submit = () => doHubLogin(mode);
   document.getElementById('hub-signin').addEventListener('click', submit);
-  ['hub-email', 'hub-acr'].forEach((id) => {
+  ['hub-email', 'hub-secret'].forEach((id) => {
     document.getElementById(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
   });
-  document.getElementById(email ? 'hub-acr' : 'hub-email').focus({ preventScroll: true });
+  document.getElementById('hub-login-switch').addEventListener('click', () => {
+    hubLogin.mode = mode === 'password' ? 'acr' : 'password';
+    renderHubLogin();
+  });
+  document.getElementById(email ? 'hub-secret' : 'hub-email').focus({ preventScroll: true });
 }
 
-async function doHubLogin() {
+async function doHubLogin(mode) {
   const btn = document.getElementById('hub-signin');
   const email = (document.getElementById('hub-email').value || '').trim().toLowerCase();
-  const accreditationNumber = (document.getElementById('hub-acr').value || '').trim();
+  const secret = document.getElementById('hub-secret').value || '';
   if (!isEmailLike(email)) { toast('Enter a valid email address.', 'error'); return; }
-  if (!accreditationNumber) { toast('Enter your accreditation number.', 'error'); return; }
+  if (mode === 'password' && !secret) { toast('Enter your password.', 'error'); return; }
+  if (mode === 'acr' && !secret.trim()) { toast('Enter your accreditation number.', 'error'); return; }
 
   btn.disabled = true;
   try {
-    const r = await API.post('/auth/login', { email, accreditationNumber });
+    const body = mode === 'password' ? { email, password: secret } : { email, accreditationNumber: secret.trim() };
+    const r = await API.post('/auth/login', body);
     ClientAuth.set({
       token: r.token,
       expiresAt: r.expiresAt,
       accreditationNumber: r.accreditationNumber,
       profile: r.profile || null,
+      passwordSetupRequired: !!r.passwordSetupRequired,
     });
-    try { localStorage.setItem(EMAIL_KEY, email); } catch (e) { /* storage may be blocked */ }
+    try {
+      localStorage.setItem(EMAIL_KEY, email);
+      if (!r.passwordSetupRequired) localStorage.setItem(HUB_PW_SET_KEY, '1');
+    } catch (e) { /* storage may be blocked */ }
+    hubLogin.mode = null;
     hubState.profile = r.profile || null;
     resetHubData();
     renderMe();
   } catch (e) {
     btn.disabled = false;
-    // A failed pair is the expected case, not a fault: show the desk message.
+    // This client already has a password: the accreditation number no longer
+    // signs them in, so move the card to the password form.
+    if (e.code === 'PASSWORD_LOGIN_REQUIRED') {
+      hubLogin.mode = 'password';
+      try { localStorage.setItem(HUB_PW_SET_KEY, '1'); } catch (err) { /* ignore */ }
+    }
+    // A failed sign-in is the expected case, not a fault: show the message.
     renderHubLogin(e.message);
+  }
+}
+
+/* ---- first sign-in: create a password ------------------------------------- */
+
+function renderHubSetPassword(errorMsg) {
+  view().innerHTML = `
+    <section class="hub-login">
+      <div class="hub-login-pass" aria-hidden="true"><span class="pass-hole"></span></div>
+      <h1 class="hub-login-title">${tHtml('me.setpw.title')}</h1>
+      <p class="hub-login-sub">${tHtml('me.setpw.sub')}</p>
+      ${errorMsg ? errorHtml(errorMsg) : ''}
+      <input type="email" autocomplete="username" value="${esc((ClientAuth.profile() || {}).email || localStorage.getItem(EMAIL_KEY) || '')}" hidden>
+      <div class="field"><label for="hub-pw-new">${tHtml('me.setpw.new')}</label>
+        <input class="input" id="hub-pw-new" type="password" autocomplete="new-password" minlength="8" maxlength="128"
+               aria-describedby="hub-pw-hint">
+        <small class="hub-pw-hint" id="hub-pw-hint">At least 8 characters.</small></div>
+      <div class="field"><label for="hub-pw-confirm">${tHtml('me.setpw.confirm')}</label>
+        <input class="input" id="hub-pw-confirm" type="password" autocomplete="new-password" maxlength="128"></div>
+      <button class="btn btn-primary btn-block" id="hub-pw-save">${ICONS.lock}<span>${tHtml('me.setpw.save')}</span></button>
+      <button type="button" class="link-btn hub-login-switch" id="hub-pw-cancel">${tHtml('me.signout')}</button>
+    </section>`;
+  const submit = () => doHubSetPassword();
+  document.getElementById('hub-pw-save').addEventListener('click', submit);
+  ['hub-pw-new', 'hub-pw-confirm'].forEach((id) => {
+    document.getElementById(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+  });
+  document.getElementById('hub-pw-cancel').addEventListener('click', hubSignOut);
+  document.getElementById('hub-pw-new').focus({ preventScroll: true });
+}
+
+async function doHubSetPassword() {
+  const btn = document.getElementById('hub-pw-save');
+  const password = document.getElementById('hub-pw-new').value || '';
+  const confirmPassword = document.getElementById('hub-pw-confirm').value || '';
+  // The server checks the same rules; these just save a round trip.
+  if (password.length < 8) { renderHubSetPassword('Your password must be at least 8 characters.'); return; }
+  if (password !== confirmPassword) { renderHubSetPassword('The two passwords do not match.'); return; }
+
+  btn.disabled = true;
+  try {
+    const r = await API.cpost('/me/password', { password, confirmPassword });
+    const s = ClientAuth.session();
+    if (s) ClientAuth.set({ ...s, passwordSetupRequired: false, profile: r.profile || s.profile });
+    try { localStorage.setItem(HUB_PW_SET_KEY, '1'); } catch (e) { /* ignore */ }
+    if (r.profile) hubState.profile = r.profile;
+    toast('Password saved. Use it with your email next time you sign in.', 'success');
+    renderMe();
+  } catch (e) {
+    if (e.status === 401) { hubErr(e); return; }
+    if (e.code === 'PASSWORD_ALREADY_SET') {
+      const s = ClientAuth.session();
+      if (s) ClientAuth.set({ ...s, passwordSetupRequired: false });
+      renderMe();
+      return;
+    }
+    renderHubSetPassword(e.message);
   }
 }
 

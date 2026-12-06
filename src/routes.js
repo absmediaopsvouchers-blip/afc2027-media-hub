@@ -9,9 +9,11 @@
  *     GET    /api/meta                      event branding + timezone + today
  *     GET    /api/locations                 venues + the meals each one offers
  *     GET    /api/user/:email               is this email already registered?
- *     POST   /api/auth/login                closed-loop gate: email (voucher flow), or
- *                                           email + accreditationNumber matched together,
- *                                           which issues a 'cl_' client session token
+ *     POST   /api/auth/login                closed-loop gate: email (voucher flow); email +
+ *                                           password (a client's normal login); or email +
+ *                                           accreditationNumber matched together, only until
+ *                                           that client has set a password. The last two
+ *                                           issue a 'cl_' client session token
  *     POST   /api/auth/logout               revoke a client session
  *     POST   /api/vouchers                  request a voucher (ACR-keyed, shift dedup)
  *     GET    /api/vouchers/active           today's active vouchers by accreditation (cross-device)
@@ -29,6 +31,7 @@
  *     DELETE /api/transport/subscriptions/:id  stop tracking (scoped by push endpoint)
  *
  *   CLIENT HUB  (require x-client-token header — issued by /api/auth/login)
+ *     POST   /api/me/password               set a password (first sign-in, or after an admin reset)
  *     GET    /api/me/profile                own profile (photo bib redacted for non-photographers)
  *     GET·POST·DEL /api/me/tickets…          match tickets (MT / PPP, into MEO ticketRequests)
  *     GET      /api/me/parking               stadium parking (VAPP) matches + my requests
@@ -37,6 +40,7 @@
  *   ADMIN  (require x-admin-key header) — full access
  *     GET·PUT /api/admin/client-profiles/:acr          read a profile (synced from MEO); PUT only
  *                                                     without MEO (local setups)
+ *     DELETE /api/admin/client-profiles/:acr/password  reset a client's Hub password
  *     POST   /api/admin/login               validate a key, returns its role
  *     GET    /api/analytics                 dashboard metrics + live feed
  *     GET    /api/admin/client-profile      one client's full meal history (generated vs consumed)
@@ -69,6 +73,7 @@ const meoAuth = require('./meo-auth');
 const meoTickets = require('./meo-tickets');
 const meoVapps = require('./meo-vapps');
 const meoDb = require('./meo-db');
+const clientPassword = require('./client-password');
 const {
   allowedMeals,
   checkEligibility,
@@ -87,6 +92,14 @@ const docs = require('./attachments');
 // not in the MEO accreditation roster.
 const NOT_ACCREDITED_MESSAGE =
   'Your email and accreditation were not found in the system. Please proceed to the MMC/SMC Media Welcome desk.';
+
+// A client who forgot their Hub password cannot reset it themselves: an admin
+// clears it, and the next sign-in uses the accreditation number again.
+const FORGOT_PASSWORD_HINT =
+  'Forgot your password? Please contact an admin at the Media Welcome desk to reset it.';
+const INVALID_PASSWORD_MESSAGE = 'Incorrect email or password. ' + FORGOT_PASSWORD_HINT;
+const PASSWORD_LOGIN_REQUIRED_MESSAGE =
+  'You have already set a password. Please sign in with your email and password. ' + FORGOT_PASSWORD_HINT;
 
 const router = express.Router();
 
@@ -831,8 +844,46 @@ router.get('/user/:email', wrap(async (req, res) => {
 router.post('/auth/login', authLimiter, wrap(async (req, res) => {
   const email = String(req.body.email || '').trim().toLowerCase();
   const accreditationNumber = String(req.body.accreditationNumber || '').trim();
+  const password = typeof req.body.password === 'string' ? req.body.password : '';
   if (!isEmail(email)) {
     return res.status(400).json({ error: 'Please enter a valid email address.' });
+  }
+
+  // ---- Client Hub login: email + password (after the first sign-in) --------
+  if (password) {
+    const profile = await store.getClientProfileByEmail(email);
+    const credential = profile ? await store.getClientCredential(profile.accreditationNumber) : null;
+    const good = credential
+      ? clientPassword.verifyPassword(password, credential.passwordSalt, credential.passwordHash)
+      : clientPassword.burnVerify(password); // same scrypt cost for an unknown address
+    if (!good) {
+      return res.status(401).json({ code: 'INVALID_CREDENTIALS', error: INVALID_PASSWORD_MESSAGE });
+    }
+    // The password proves who they are; MEO still decides whether they are
+    // accredited, and with this address.
+    if (meoAuth.configured) {
+      let found;
+      try {
+        found = await meoAuth.lookupClientByAccreditation(profile.accreditationNumber);
+      } catch (err) {
+        return res.status(503).json({ error: 'Could not verify accreditation right now. Please try again.' });
+      }
+      if (!found.found || !found.email || found.email !== email) {
+        return res.status(403).json({ code: 'NOT_ACCREDITED', error: NOT_ACCREDITED_MESSAGE });
+      }
+      const synced = await syncProfileFromMeo(found);
+      if (!synced.ok) {
+        return res.status(409).json({
+          code: 'EMAIL_CONFLICT',
+          error: 'Your email address is registered against a different accreditation. Please visit the MMC/SMC Media Welcome desk.',
+        });
+      }
+    }
+    const fresh = await store.getClientProfileByAcr(profile.accreditationNumber);
+    if (!fresh || fresh.email !== email) {
+      return res.status(403).json({ code: 'NOT_ACCREDITED', error: NOT_ACCREDITED_MESSAGE });
+    }
+    return res.json(await issueClientSession(fresh, { passwordSetupRequired: false }));
   }
 
   // ---- Client Hub login: the pair, matched together ------------------------
@@ -876,37 +927,17 @@ router.post('/auth/login', authLimiter, wrap(async (req, res) => {
       return res.status(403).json({ code: 'NOT_ACCREDITED', error: NOT_ACCREDITED_MESSAGE });
     }
 
-    // Housekeeping: drop expired sessions before issuing a new one.
-    try { await store.pruneClientSessions(new Date().toISOString()); } catch (e) { /* non-fatal */ }
-    const now = new Date();
-    const session = {
-      token: newClientToken(),
-      accreditationNumber: profile.accreditationNumber,
-      email: profile.email,
-      createdAt: now.toISOString(),
-      expiresAt: new Date(now.getTime() + CLIENT_SESSION_HOURS * 3600 * 1000).toISOString(),
-    };
-    await store.createClientSession(session);
-
-    // Mirror the identity into the local users table so the voucher flow and
-    // the audit trail see the same record as before.
-    const knownUser = await store.getUserByEmail(email);
-    if (!knownUser) {
-      await store.createUser({
-        email,
-        accreditationNumber: profile.accreditationNumber,
-        createdAt: now.toISOString(),
-      });
+    // The accreditation number is a first-sign-in credential only. Once a
+    // password is set it no longer opens the Hub: it is printed on the badge,
+    // so anyone who has seen the badge could otherwise get in. Checked only
+    // after the pair matched, so a wrong pair still reads NOT_ACCREDITED.
+    if (await store.getClientCredential(profile.accreditationNumber)) {
+      return res.status(403).json({ code: 'PASSWORD_LOGIN_REQUIRED', error: PASSWORD_LOGIN_REQUIRED_MESSAGE });
     }
 
-    return res.json({
-      ok: true,
-      strict: meoAuth.configured,
-      token: session.token,
-      expiresAt: session.expiresAt,
-      accreditationNumber: profile.accreditationNumber,
-      profile: sanitizeClientProfileForResponse(profile),
-    });
+    // A session that can only set the password (requireClient refuses every
+    // other endpoint until a password exists).
+    return res.json(await issueClientSession(profile, { passwordSetupRequired: true }));
   }
 
   // ---- Meals/Voucher login: email only, behaviour unchanged ----------------
@@ -1259,6 +1290,46 @@ function newClientToken() {
 }
 
 /**
+ * Issue a client session for a profile that has just authenticated, and the
+ * login response the PWA reads. passwordSetupRequired tells it to ask for a
+ * new password before anything else (the server enforces that too).
+ */
+async function issueClientSession(profile, { passwordSetupRequired }) {
+  // Housekeeping: drop expired sessions before issuing a new one.
+  try { await store.pruneClientSessions(new Date().toISOString()); } catch (e) { /* non-fatal */ }
+  const now = new Date();
+  const session = {
+    token: newClientToken(),
+    accreditationNumber: profile.accreditationNumber,
+    email: profile.email,
+    createdAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + CLIENT_SESSION_HOURS * 3600 * 1000).toISOString(),
+  };
+  await store.createClientSession(session);
+
+  // Mirror the identity into the local users table so the voucher flow and
+  // the audit trail see the same record as before.
+  const knownUser = await store.getUserByEmail(profile.email);
+  if (!knownUser) {
+    await store.createUser({
+      email: profile.email,
+      accreditationNumber: profile.accreditationNumber,
+      createdAt: now.toISOString(),
+    });
+  }
+
+  return {
+    ok: true,
+    strict: meoAuth.configured,
+    token: session.token,
+    expiresAt: session.expiresAt,
+    accreditationNumber: profile.accreditationNumber,
+    passwordSetupRequired: !!passwordSetupRequired,
+    profile: sanitizeClientProfileForResponse(profile),
+  };
+}
+
+/**
  * Mirror a MEO roster record into client_profiles. MEO owns every field the
  * client sees (see profileFieldsFromMeoClient).
  *
@@ -1334,6 +1405,15 @@ async function refreshClientFromMeo(profile) {
  * so the pair is what stays valid.
  */
 async function requireClient(req, res, next) {
+  return authenticateClient(req, res, next, { allowPasswordSetup: false });
+}
+
+/** The one endpoint a client without a password may use: setting it. */
+async function requireClientForPasswordSetup(req, res, next) {
+  return authenticateClient(req, res, next, { allowPasswordSetup: true });
+}
+
+async function authenticateClient(req, res, next, { allowPasswordSetup }) {
   const token = req.get('x-client-token');
   if (!token) {
     return res.status(401).json({ code: 'CLIENT_AUTH_REQUIRED', error: 'Please sign in.' });
@@ -1357,8 +1437,15 @@ async function requireClient(req, res, next) {
   if (session.email && profile.email && session.email !== profile.email) {
     return res.status(401).json({ code: 'CLIENT_SESSION_STALE', error: 'Your accreditation details have changed. Please sign in again.' });
   }
+  // Until a password is set (first sign-in, or after an admin reset) the
+  // session only opens POST /api/me/password.
+  const credential = await store.getClientCredential(profile.accreditationNumber);
+  if (!credential && !allowPasswordSetup) {
+    return res.status(403).json({ code: 'PASSWORD_SETUP_REQUIRED', error: 'Please create a password to continue.' });
+  }
   req.client = profile;
   req.clientSession = session;
+  req.clientHasPassword = !!credential;
   next();
 }
 
@@ -1376,6 +1463,31 @@ router.post('/auth/logout', wrap(async (req, res) => {
   const token = req.get('x-client-token') || String(req.body.token || '');
   if (token) { try { await store.deleteClientSession(token); } catch (e) { /* non-fatal */ } }
   res.json({ ok: true });
+}));
+
+// ---- my password ------------------------------------------------------------
+// Set once, straight after the first (accreditation-number) sign-in, or again
+// after an admin reset. There is no self-service change or reset: a client who
+// forgot it asks an admin (DELETE /api/admin/client-profiles/:acr/password).
+
+router.post('/me/password', clientWriteLimiter, requireClientForPasswordSetup, wrap(async (req, res) => {
+  if (req.clientHasPassword) {
+    return res.status(409).json({ code: 'PASSWORD_ALREADY_SET', error: 'You have already set a password.' });
+  }
+  const password = typeof req.body.password === 'string' ? req.body.password : '';
+  const confirm = typeof req.body.confirmPassword === 'string' ? req.body.confirmPassword : '';
+  const check = clientPassword.validateNewPassword(password, confirm);
+  if (!check.ok) return res.status(400).json({ code: check.code, error: check.error });
+
+  const { passwordHash, passwordSalt } = clientPassword.hashPassword(password);
+  await store.setClientCredential({
+    accreditationNumber: req.client.accreditationNumber,
+    passwordHash,
+    passwordSalt,
+    updatedAt: new Date().toISOString(),
+  });
+  await logAudit('CLIENT_PASSWORD_SET', req.client.accreditationNumber, 'client');
+  res.json({ ok: true, profile: sanitizeClientProfileForResponse(req.client) });
 }));
 
 // ---- my profile -------------------------------------------------------------
@@ -1481,7 +1593,22 @@ router.get('/admin/client-profiles/:accreditationNumber', requireAdmin, wrap(asy
   // Admins see the stored row, bib included. rawMeoPayload is dropped: it is
   // the unfiltered roster document and nothing in the dashboard reads it.
   const { rawMeoPayload, priorityTier, ...rest } = profile;
-  res.json({ profile: rest, meoManaged: meoDb.connected(), missingInMeo: !!fresh.gone });
+  const hasPassword = !!(await store.getClientCredential(profile.accreditationNumber));
+  res.json({ profile: rest, hasPassword, meoManaged: meoDb.connected(), missingInMeo: !!fresh.gone });
+}));
+
+// A client who forgot their Hub password cannot reset it themselves. Resetting
+// deletes the stored hash and signs them out everywhere, so their next sign-in
+// is email + accreditation number again, followed by a new password. Allowed
+// with MEO connected too: the password is the Hub's, not a MEO field.
+router.delete('/admin/client-profiles/:accreditationNumber/password', requireAdmin, wrap(async (req, res) => {
+  const acr = String(req.params.accreditationNumber || '').trim();
+  const profile = acr ? await store.getClientProfileByAcr(acr) : null;
+  if (!profile) return res.status(404).json({ code: 'CLIENT_NOT_FOUND', error: 'No client with that accreditation number.' });
+  const hadPassword = await store.deleteClientCredential(acr);
+  const sessionsRevoked = await store.deleteClientSessionsByAcr(acr);
+  await logAudit('CLIENT_PASSWORD_RESET', acr, 'admin');
+  res.json({ ok: true, hadPassword, sessionsRevoked });
 }));
 
 router.put('/admin/client-profiles/:accreditationNumber', requireAdmin, wrap(async (req, res) => {

@@ -520,8 +520,18 @@ const UI_STRINGS = {
 
   'me.title':         { en: 'My Hub',            ar: 'حسابي' },
   'me.login.title':   { en: 'Sign in to My Hub', ar: 'تسجيل الدخول إلى حسابي' },
-  'me.login.sub':     { en: 'Use the email and accreditation number on your accreditation record. Meal vouchers, match tickets and parking permits are here.', ar: 'استخدم البريد الإلكتروني ورقم الاعتماد المسجلين في سجل اعتمادك. قسائم الوجبات وتذاكر المباريات وتصاريح الركن هنا.' },
+  'me.login.sub':     { en: 'Sign in with your email and password. Meal vouchers, match tickets and parking permits are here.', ar: 'سجّل الدخول بالبريد الإلكتروني وكلمة المرور. قسائم الوجبات وتذاكر المباريات وتصاريح الركن هنا.' },
+  'me.login.sub.acr': { en: 'First sign-in: use the email and accreditation number on your accreditation record. You will then create a password.', ar: 'أول تسجيل دخول: استخدم البريد الإلكتروني ورقم الاعتماد المسجلين في سجل اعتمادك، ثم أنشئ كلمة مرور.' },
   'me.acr.label':     { en: 'Accreditation number', ar: 'رقم الاعتماد' },
+  'me.password.label': { en: 'Password',         ar: 'كلمة المرور' },
+  'me.login.useAcr':  { en: 'First sign-in, or password reset by an admin? Use your accreditation number', ar: 'أول تسجيل دخول أو أعاد المسؤول تعيين كلمة المرور؟ استخدم رقم الاعتماد' },
+  'me.login.usePassword': { en: 'Already created a password? Sign in with it', ar: 'أنشأت كلمة مرور من قبل؟ سجّل الدخول بها' },
+  'me.login.forgot':  { en: 'Forgot your password? You cannot reset it here. Please contact an admin at the Media Welcome desk; once they reset it, sign in with your accreditation number and create a new one.', ar: 'نسيت كلمة المرور؟ لا يمكنك إعادة تعيينها هنا. يرجى التواصل مع المسؤول في مكتب استقبال الإعلاميين؛ بعد إعادة التعيين سجّل الدخول برقم الاعتماد وأنشئ كلمة مرور جديدة.' },
+  'me.setpw.title':   { en: 'Create your password', ar: 'أنشئ كلمة المرور' },
+  'me.setpw.sub':     { en: 'From now on you will sign in to My Hub with your email and this password. Your accreditation number will no longer work as a login.', ar: 'من الآن ستسجل الدخول إلى حسابي بالبريد الإلكتروني وكلمة المرور هذه، ولن يعمل رقم الاعتماد لتسجيل الدخول.' },
+  'me.setpw.new':     { en: 'New password',      ar: 'كلمة المرور الجديدة' },
+  'me.setpw.confirm': { en: 'Confirm password',  ar: 'تأكيد كلمة المرور' },
+  'me.setpw.save':    { en: 'Save password and continue', ar: 'حفظ كلمة المرور والمتابعة' },
   'me.signin':        { en: 'Sign in',           ar: 'تسجيل الدخول' },
   'me.signout':       { en: 'Sign out',          ar: 'تسجيل الخروج' },
   'me.tab.meals':     { en: 'Meals',             ar: 'الوجبات' },
@@ -543,7 +553,7 @@ const UI_STRING_GROUPS = [
   { label: 'News & media', keys: ['news.title', 'news.sub', 'news.empty'] },
   { label: 'Transport', keys: ['transport.title', 'transport.sub', 'transport.stadium', 'transport.training', 'transport.empty', 'transport.departures', 'transport.remind', 'transport.reminding', 'transport.status.ON_TIME', 'transport.status.DELAYED', 'transport.status.CANCELLED', 'transport.status.SUSPENDED'] },
   { label: 'Training sessions', keys: ['training.title', 'training.empty', 'training.access.OPEN_MEDIA', 'training.access.FIRST_15_MIN', 'training.access.MIXED_ZONE', 'training.access.CLOSED'] },
-  { label: 'My Hub', keys: ['me.title', 'me.login.title', 'me.login.sub', 'meals.email.label', 'me.acr.label', 'me.signin', 'me.signout', 'me.tab.meals', 'me.tab.tickets', 'me.tab.parking', 'me.tab.profile', 'me.vapps'] },
+  { label: 'My Hub', keys: ['me.title', 'me.login.title', 'me.login.sub', 'me.login.sub.acr', 'meals.email.label', 'me.password.label', 'me.acr.label', 'me.login.useAcr', 'me.login.usePassword', 'me.login.forgot', 'me.setpw.title', 'me.setpw.sub', 'me.setpw.new', 'me.setpw.confirm', 'me.setpw.save', 'me.signin', 'me.signout', 'me.tab.meals', 'me.tab.tickets', 'me.tab.parking', 'me.tab.profile', 'me.vapps'] },
 ];
 
 /** The admin-chosen second language code ('' = bilingual display off). */

@@ -232,6 +232,22 @@ function section(t) { console.log(''); console.log('== ' + t); }
   eq('...and deleting it twice reports a miss', await store.deleteClientSession(SESSION_TOKEN), false);
   eq('...leaving nothing behind', await store.getClientSession(SESSION_TOKEN), null);
 
+  // -- client credentials (Client Hub passwords; scrypt hash + salt only)
+  eq('no credential until a password is set', await call('getClientCredential', 'ACR-100'), null);
+  await call('setClientCredential', { accreditationNumber: ' ACR-100 ', passwordHash: 'aa'.repeat(64), passwordSalt: 'bb'.repeat(16) });
+  await store.setClientCredential({ accreditationNumber: 'ACR-100', passwordHash: 'cc'.repeat(64), passwordSalt: 'dd'.repeat(16) });
+  const cred = await store.getClientCredential('ACR-100');
+  eq('setClientCredential upserts by accreditation',
+    cred && [cred.accreditationNumber, cred.passwordHash, cred.passwordSalt, !!cred.updatedAt],
+    ['ACR-100', 'cc'.repeat(64), 'dd'.repeat(16), true]);
+  for (const t of ['cl_' + 'c'.repeat(48), 'cl_' + 'd'.repeat(48)]) {
+    await store.createClientSession({ token: t, accreditationNumber: 'ACR-100', email: 'reporter@example.test', createdAt: new Date().toISOString(), expiresAt: future });
+  }
+  eq('deleteClientSessionsByAcr signs the client out everywhere', await call('deleteClientSessionsByAcr', 'ACR-100'), 2);
+  eq('deleteClientCredential resets the password', await call('deleteClientCredential', 'ACR-100'), true);
+  eq('...leaving no credential', await store.getClientCredential('ACR-100'), null);
+  eq('...and a second reset reports a miss', await store.deleteClientCredential('ACR-100'), false);
+
   // -- corrections (4-6)
   const cor = await call('createProfileCorrectionRequest', {
     accreditationNumber: 'ACR-100', email: 'reporter@example.test', fieldName: 'organization',
@@ -702,6 +718,7 @@ function section(t) { console.log(''); console.log('== ' + t); }
   const HUB_METHODS = [
     'upsertClientProfile', 'getClientProfileByEmail', 'getClientProfileByAcr',
     'createClientSession', 'getClientSession', 'deleteClientSession', 'pruneClientSessions',
+    'getClientCredential', 'setClientCredential', 'deleteClientCredential', 'deleteClientSessionsByAcr',
     'createProfileCorrectionRequest', 'listProfileCorrectionRequests', 'decideProfileCorrectionRequest',
     'listMatches', 'getMatchById', 'upsertMatch',
     'listInventoryByMatch', 'getInventorySpotById', 'upsertInventorySpot',

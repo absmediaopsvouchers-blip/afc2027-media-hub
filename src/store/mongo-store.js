@@ -179,6 +179,14 @@ async function init() {
     expiresAt: String,
   }, opts));
 
+  // Client Hub password hashes, apart from ClientProfile (rewritten on sync).
+  const ClientCredential = model('ClientCredential', new Schema({
+    accreditationNumber: { type: String, unique: true },
+    passwordHash: String,
+    passwordSalt: String,
+    updatedAt: String,
+  }, opts));
+
   const correctionSchema = new Schema({
     id: { type: String, unique: true },
     accreditationNumber: { type: String, index: true },
@@ -335,7 +343,7 @@ async function init() {
   departureSubSchema.index({ routeId: 1, date: 1 });
   const DepartureSubscription = model('DepartureSubscription', departureSubSchema);
 
-  models = { Meta, Location, User, Voucher, News, Press, Transport, Category, Team, Room, Settings, Tab, Audit, PushSubscription, VoucherLog, StaffAccount, StaffSession, VenueQuota, Matchday, NewsAttachment, ClientProfile, ClientSession, ProfileCorrection, Match, SeatingInventory, SeatingBooking, VappQuota, VappRequest, TrainingSession, DepartureSubscription };
+  models = { Meta, Location, User, Voucher, News, Press, Transport, Category, Team, Room, Settings, Tab, Audit, PushSubscription, VoucherLog, StaffAccount, StaffSession, VenueQuota, Matchday, NewsAttachment, ClientProfile, ClientSession, ClientCredential, ProfileCorrection, Match, SeatingInventory, SeatingBooking, VappQuota, VappRequest, TrainingSession, DepartureSubscription };
 
   // Ensure indexes (incl. the unique voucher constraint) are built.
   await Promise.all(Object.values(models).map((m) => m.init()));
@@ -1106,6 +1114,35 @@ async function pruneClientSessions(nowIso) {
   });
 }
 
+// ---- client credentials (Client Hub passwords) -----------------------------
+
+async function getClientCredential(accreditationNumber) {
+  return strip(await models.ClientCredential.findOne({ accreditationNumber: String(accreditationNumber || '').trim() }).lean());
+}
+
+async function setClientCredential(c) {
+  const row = {
+    accreditationNumber: String(c.accreditationNumber || '').trim(),
+    passwordHash: c.passwordHash,
+    passwordSalt: c.passwordSalt,
+    updatedAt: c.updatedAt || new Date().toISOString(),
+  };
+  await models.ClientCredential.updateOne(
+    { accreditationNumber: row.accreditationNumber }, { $set: row }, { upsert: true }
+  );
+  return row;
+}
+
+async function deleteClientCredential(accreditationNumber) {
+  const r = await models.ClientCredential.deleteOne({ accreditationNumber: String(accreditationNumber || '').trim() });
+  return r.deletedCount > 0;
+}
+
+async function deleteClientSessionsByAcr(accreditationNumber) {
+  const r = await models.ClientSession.deleteMany({ accreditationNumber: String(accreditationNumber || '').trim() });
+  return r.deletedCount || 0;
+}
+
 async function createProfileCorrectionRequest(request) {
   const r = request || {};
   try {
@@ -1760,6 +1797,10 @@ module.exports = {
   getClientSession,
   deleteClientSession,
   pruneClientSessions,
+  getClientCredential,
+  setClientCredential,
+  deleteClientCredential,
+  deleteClientSessionsByAcr,
   createProfileCorrectionRequest,
   listProfileCorrectionRequests,
   decideProfileCorrectionRequest,

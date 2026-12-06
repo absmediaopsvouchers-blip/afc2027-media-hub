@@ -102,11 +102,52 @@ async function openClientProfile() {
   }
   hubAdmin.profile = r.profile;
   if (r.meoManaged) {
-    body.innerHTML = clientProfileReadOnlyHtml(r.profile, acr, r.missingInMeo);
+    body.innerHTML = clientProfileReadOnlyHtml(r.profile, acr, r.missingInMeo) + clientPasswordSectionHtml(r.hasPassword);
+    wireClientPasswordReset(acr);
     return;
   }
-  body.innerHTML = clientProfileFormHtml(r.profile, acr);
+  body.innerHTML = clientProfileFormHtml(r.profile, acr) + clientPasswordSectionHtml(r.hasPassword);
   wireClientProfileForm(acr);
+  wireClientPasswordReset(acr);
+}
+
+/**
+ * My Hub sign-in state. A client signs in the first time with email +
+ * accreditation number and then creates a password; after that only the
+ * password works. A client who forgot it cannot reset it themselves, so the
+ * reset is here: it deletes the password and signs them out everywhere.
+ */
+function clientPasswordSectionHtml(hasPassword) {
+  return `<div class="editor" id="cp-password">
+    <div class="hub-fix-editor-h">${ICONS.lock}<strong>My Hub sign-in</strong>
+      ${hasPassword ? '<span class="badge badge-green">Password set</span>' : '<span class="badge badge-amber">No password yet</span>'}</div>
+    <p class="mgr-note">${ICONS.info}<span>${hasPassword
+      ? 'This client signs in with their email and password. If they forgot it, reset it here: they are signed out on every device, sign in once more with their email and accreditation number, and create a new password.'
+      : 'This client has not created a password yet. Their next sign-in uses their email and accreditation number, then asks them to create one.'}</span></p>
+    ${hasPassword ? `<div class="editor-actions">
+      <button class="btn btn-danger btn-sm" id="cp-pw-reset">${ICONS.lock}<span>Reset password</span></button>
+    </div>` : ''}
+  </div>`;
+}
+
+function wireClientPasswordReset(acr) {
+  const btn = document.getElementById('cp-pw-reset');
+  if (btn) btn.addEventListener('click', () => resetClientPassword(acr));
+}
+
+async function resetClientPassword(acr) {
+  if (!confirm(`Reset the My Hub password for ${acr}? They are signed out on every device and must sign in with their email and accreditation number, then create a new password.`)) return;
+  const btn = document.getElementById('cp-pw-reset');
+  if (btn) btn.disabled = true;
+  try {
+    await API.del('/admin/client-profiles/' + encodeURIComponent(acr) + '/password', true);
+    toast('Password reset. The client signs in next with their email and accreditation number.', 'success');
+    const sec = document.getElementById('cp-password');
+    if (sec) sec.outerHTML = clientPasswordSectionHtml(false);
+  } catch (e) {
+    if (btn) btn.disabled = false;
+    handleAdminErr(e);
+  }
 }
 
 /** The synced MEO record, read-only (MEO connected). */
@@ -189,8 +230,10 @@ async function saveClientProfile(acr) {
     const r = await API.put('/admin/client-profiles/' + encodeURIComponent(acr), payload, true);
     hubAdmin.profile = r.profile;
     toast('Profile saved.', 'success');
-    document.getElementById('cp-body').innerHTML = clientProfileFormHtml(r.profile, acr);
+    const sec = document.getElementById('cp-password');
+    document.getElementById('cp-body').innerHTML = clientProfileFormHtml(r.profile, acr) + (sec ? sec.outerHTML : clientPasswordSectionHtml(false));
     wireClientProfileForm(acr);
+    wireClientPasswordReset(acr);
   } catch (e) {
     // An email already attached to another accreditation is the one conflict an
     // admin has to resolve by hand, so name both sides rather than just failing.

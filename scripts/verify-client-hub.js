@@ -240,11 +240,86 @@ async function waitForServer() {
   eq('the matching pair signs in', login1.status, 200);
   ok('...and issues an opaque cl_ bearer token',
     typeof login1.body.token === 'string' && login1.body.token.startsWith('cl_'), login1.body.token);
-  const T1 = login1.body.token;
+  let T1 = login1.body.token;
 
   const login2 = await POST('/api/auth/login', { email: EMAIL_2, accreditationNumber: ACR_2 });
-  const T2 = login2.body.token;
+  let T2 = login2.body.token;
   ok('the photographer signs in too', !!T2);
+
+  // -------------------------------------------------------------------------
+  section('first sign-in creates a password; then email + password is the login');
+
+  const PW_1 = 'reporter-pass-1';
+  const PW_2 = 'snapper-pass-2';
+  eq('the first (accreditation) sign-in asks for a password', login1.body.passwordSetupRequired, true);
+  eq('...and until one exists the session opens nothing else',
+    sig(await GET('/api/me/profile', { client: T1 })), [403, 'PASSWORD_SETUP_REQUIRED']);
+  eq('...not even meal vouchers', sig(await GET('/api/me/vouchers', { client: T1 })), [403, 'PASSWORD_SETUP_REQUIRED']);
+  eq('setting a password needs a session', sig(await POST('/api/me/password', { password: PW_1, confirmPassword: PW_1 })),
+    [401, 'CLIENT_AUTH_REQUIRED']);
+  eq('a short password is refused',
+    sig(await POST('/api/me/password', { password: 'short', confirmPassword: 'short' }, { client: T1 })), [400, 'PASSWORD_TOO_SHORT']);
+  eq('a confirmation that does not match is refused',
+    sig(await POST('/api/me/password', { password: PW_1, confirmPassword: PW_1 + 'x' }, { client: T1 })), [400, 'PASSWORD_MISMATCH']);
+  const set1 = await POST('/api/me/password', { password: PW_1, confirmPassword: PW_1 }, { client: T1 });
+  eq('a valid password is saved', set1.status, 200);
+  ok('...and the response never echoes it', !JSON.stringify(set1.body).includes(PW_1), set1.body);
+  eq('the same session now opens My Hub', (await GET('/api/me/profile', { client: T1 })).status, 200);
+  eq('a password cannot be set twice (no self-service change)',
+    sig(await POST('/api/me/password', { password: 'another-pass', confirmPassword: 'another-pass' }, { client: T1 })),
+    [409, 'PASSWORD_ALREADY_SET']);
+  eq('the photographer sets one too',
+    (await POST('/api/me/password', { password: PW_2, confirmPassword: PW_2 }, { client: T2 })).status, 200);
+
+  eq('the accreditation number no longer signs in once a password exists',
+    sig(await POST('/api/auth/login', { email: EMAIL_1, accreditationNumber: ACR_1 })), [403, 'PASSWORD_LOGIN_REQUIRED']);
+  eq('...while a wrong pair still reads as not accredited',
+    sig(await POST('/api/auth/login', { email: EMAIL_1, accreditationNumber: ACR_2 })), [403, 'NOT_ACCREDITED']);
+  const badPw = await POST('/api/auth/login', { email: EMAIL_1, password: 'wrong-password' });
+  eq('a wrong password is refused', sig(badPw), [401, 'INVALID_CREDENTIALS']);
+  ok('...and tells the client to contact an admin', /contact an admin/i.test(badPw.body.error || ''), badPw.body);
+  eq('an unknown email gets the same answer',
+    sig(await POST('/api/auth/login', { email: 'nobody@example.test', password: PW_1 })), [401, 'INVALID_CREDENTIALS']);
+  eq('another client\'s password does not open this account',
+    sig(await POST('/api/auth/login', { email: EMAIL_1, password: PW_2 })), [401, 'INVALID_CREDENTIALS']);
+  const pwLogin = await POST('/api/auth/login', { email: EMAIL_1.toUpperCase(), password: PW_1 });
+  eq('email + password signs in (email case-insensitive)', pwLogin.status, 200);
+  ok('...with a cl_ token and no password step',
+    pwLogin.body.token && pwLogin.body.token.startsWith('cl_') && pwLogin.body.passwordSetupRequired === false, pwLogin.body);
+  T1 = pwLogin.body.token;
+  eq('...and that session opens My Hub', (await GET('/api/me/profile', { client: T1 })).status, 200);
+
+  // -------------------------------------------------------------------------
+  section('a forgotten password is reset by an admin only');
+
+  eq('the admin sees a password is set',
+    (await GET(`/api/admin/client-profiles/${ACR_1}`, { admin: true })).body.hasPassword, true);
+  eq('a reset needs the admin key', (await DEL(`/api/admin/client-profiles/${ACR_1}/password`)).status, 401);
+  eq('...a volunteer key is not enough',
+    (await DEL(`/api/admin/client-profiles/${ACR_1}/password`, { volunteer: true })).status, 401);
+  eq('...nor a client session',
+    (await DEL(`/api/admin/client-profiles/${ACR_1}/password`, { client: T1 })).status, 401);
+  eq('resetting an unknown client is a 404',
+    sig(await DEL('/api/admin/client-profiles/ACR-GHOST/password', { admin: true })), [404, 'CLIENT_NOT_FOUND']);
+  const reset = await DEL(`/api/admin/client-profiles/${ACR_1}/password`, { admin: true });
+  eq('the admin resets it', [reset.status, reset.body.hadPassword], [200, true]);
+  ok('...signing the client out everywhere', reset.body.sessionsRevoked >= 1, reset.body);
+  eq('the old session is dead', sig(await GET('/api/me/profile', { client: T1 })), [401, 'CLIENT_SESSION_EXPIRED']);
+  eq('the old password no longer works',
+    sig(await POST('/api/auth/login', { email: EMAIL_1, password: PW_1 })), [401, 'INVALID_CREDENTIALS']);
+  eq('the admin sees no password now',
+    (await GET(`/api/admin/client-profiles/${ACR_1}`, { admin: true })).body.hasPassword, false);
+  eq('the photographer was not touched',
+    (await GET('/api/me/profile', { client: T2 })).status, 200);
+  const relogin = await POST('/api/auth/login', { email: EMAIL_1, accreditationNumber: ACR_1 });
+  eq('the next sign-in is email + accreditation number again, asking for a new password',
+    [relogin.status, relogin.body.passwordSetupRequired], [200, true]);
+  T1 = relogin.body.token;
+  const PW_1B = 'reporter-pass-new';
+  eq('...and a new password can be set',
+    (await POST('/api/me/password', { password: PW_1B, confirmPassword: PW_1B }, { client: T1 })).status, 200);
+  eq('...which is the login from then on',
+    (await POST('/api/auth/login', { email: EMAIL_1, password: PW_1B })).status, 200);
 
   // -------------------------------------------------------------------------
   section('the client session gate');

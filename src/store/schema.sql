@@ -243,6 +243,15 @@ CREATE TABLE IF NOT EXISTS client_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_client_sessions_acr ON client_sessions (accreditation_number);
 
+-- Client Hub password hashes (scrypt), apart from client_profiles, which a MEO
+-- sync rewrites whole. No row = the next sign-in uses the accreditation number.
+CREATE TABLE IF NOT EXISTS client_credentials (
+  accreditation_number TEXT PRIMARY KEY,
+  password_hash        TEXT NOT NULL,
+  password_salt        TEXT NOT NULL,
+  updated_at           TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS profile_correction_requests (
   id                   TEXT PRIMARY KEY,
   accreditation_number TEXT NOT NULL,

@@ -172,6 +172,9 @@ body { background: var(--bg); }
 .hub-login-sub { color: var(--muted); margin: 0 0 18px; max-width: 46ch; }
 .hub-login-help { display: flex; gap: 8px; color: var(--muted); font-size: .88rem; margin: 14px 0 0; }
 .hub-login-help svg { width: 16px; height: 16px; flex: none; margin-top: 3px; }
+/* "First sign-in? Use your accreditation number" and back. */
+.hub-login-switch { display: block; margin: 12px auto 0; font-size: .88rem; color: var(--ink-2); text-decoration: underline; text-align: center; white-space: normal; }
+.hub-pw-hint { display: block; color: var(--muted); font-size: .8rem; margin-top: 4px; }
 
 /* ---- the credential pass (the one bold thing) ----------------------------
    Category code huge on a zone-coloured block: amber for the tribune (MT),
