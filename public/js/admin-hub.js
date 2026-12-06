@@ -247,6 +247,95 @@ async function saveClientProfile(acr) {
 }
 
 /* =============================================================================
+   REQUEST MESSAGES
+   -----------------------------------------------------------------------------
+   The notes My Hub shows in a highlighted box right above each Send button
+   (meal voucher, match ticket request, stadium parking request). They are UI
+   strings (note.*), so they live in THEME.uiStrings next to every other
+   override and follow the second language picked in Design › Languages. Only
+   text that differs from the shipped default is stored.
+   ========================================================================== */
+
+const REQUEST_MESSAGES = [
+  { key: 'note.meals', title: 'Meal vouchers', where: 'My Hub › Meals, above “Generate voucher”' },
+  { key: 'note.tickets', title: 'Match ticket requests', where: 'My Hub › Tickets, above “Send request” on the seat map' },
+  { key: 'note.parking', title: 'Stadium parking requests', where: 'My Hub › Parking, above “Send request”' },
+];
+
+async function renderRequestMessagesMgr() {
+  const panel = document.getElementById('panel');
+  panel.innerHTML = loadingHtml();
+  try { adminState.theme = await API.get('/theme'); } catch (e) { panel.innerHTML = errorHtml(e.message); return; }
+  const ov = adminState.theme.uiStrings || {};
+  const sl = adminState.theme.secondLanguage || '';
+  const slLang = langByCode(sl);
+  const dir = slLang && slLang.rtl ? ' dir="rtl"' : '';
+  const value = (key, lang) => (ov[key] && ov[key][lang]) || (UI_STRINGS[key] && UI_STRINGS[key][lang]) || '';
+
+  panel.innerHTML = `
+    <div class="admin-head"><h2>Request messages</h2></div>
+    <p class="mgr-note">${ICONS.info}<span>These messages show in a highlighted box right above the Send button in My Hub,
+      so clients read them before a request goes out. ${sl
+        ? `The ${esc(slLang ? slLang.name : sl.toUpperCase())} text shows under the English one.`
+        : 'To add a translation, pick a second language in Design › Languages.'}</span></p>
+    ${REQUEST_MESSAGES.map((m) => `
+      <div class="editor" data-msg="${esc(m.key)}">
+        <div class="hub-fix-editor-h">${ICONS.info}<strong>${esc(m.title)}</strong><span class="faint">${esc(m.where)}</span></div>
+        <div class="field"><label>English</label>
+          <textarea class="textarea" rows="3" maxlength="600" data-lang="en">${esc(value(m.key, 'en'))}</textarea></div>
+        ${sl ? `<div class="field"><label>${esc(slLang ? slLang.name : sl.toUpperCase())}</label>
+          <textarea class="textarea" rows="3" maxlength="600" data-lang="${esc(sl)}"${dir}>${esc(value(m.key, sl))}</textarea></div>` : ''}
+        <div class="editor-actions">
+          <button type="button" class="btn btn-ghost btn-sm" data-msg-reset>Reset to default</button>
+        </div>
+      </div>`).join('')}
+    <div class="editor-actions">
+      <button class="btn btn-primary" id="msg-save">${ICONS.check}<span>Save messages</span></button>
+    </div>`;
+
+  panel.querySelectorAll('[data-msg-reset]').forEach((b) => b.addEventListener('click', () => {
+    const box = b.closest('[data-msg]');
+    box.querySelectorAll('textarea').forEach((ta) => {
+      ta.value = (UI_STRINGS[box.dataset.msg] && UI_STRINGS[box.dataset.msg][ta.dataset.lang]) || '';
+    });
+  }));
+  document.getElementById('msg-save').addEventListener('click', saveRequestMessages);
+}
+
+async function saveRequestMessages() {
+  const btn = document.getElementById('msg-save');
+  // Start from the stored overrides so every other UI string is kept, then
+  // replace just these keys (an empty or default value means "use the default").
+  const next = { ...((adminState.theme && adminState.theme.uiStrings) || {}) };
+  document.querySelectorAll('#panel [data-msg]').forEach((box) => {
+    const key = box.dataset.msg;
+    const entry = {};
+    box.querySelectorAll('textarea').forEach((ta) => {
+      const v = ta.value.trim();
+      const def = (UI_STRINGS[key] && UI_STRINGS[key][ta.dataset.lang]) || '';
+      if (v && v !== def) entry[ta.dataset.lang] = v;
+    });
+    // Keep a stored translation for a language not on screen right now.
+    const kept = { ...(next[key] || {}) };
+    box.querySelectorAll('textarea').forEach((ta) => { delete kept[ta.dataset.lang]; });
+    const merged = { ...kept, ...entry };
+    if (Object.keys(merged).length) next[key] = merged; else delete next[key];
+  });
+  btn.disabled = true;
+  try {
+    const saved = await API.put('/theme', { uiStrings: next }, true);
+    adminState.theme = saved;
+    THEME = saved;
+    try { localStorage.setItem(THEME_CACHE_KEY, JSON.stringify(saved)); } catch (e) { /* ignore */ }
+    toast('Messages saved. My Hub shows them on the next screen load.', 'success');
+  } catch (e) {
+    handleAdminErr(e);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/* =============================================================================
    TRAINING SCHEDULE
    ========================================================================== */
 

@@ -373,6 +373,13 @@ const ICONS = {
   clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
   pin2: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-7-5.7-7-11a7 7 0 1 1 14 0c0 5.3-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/></svg>',
   arrow: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
+  copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+  briefcase: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>',
+  phone: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg>',
+  key: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/></svg>',
+  gift: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7M7.5 8a2.5 2.5 0 0 1 0-5C11 3 12 8 12 8s1-5 4.5-5a2.5 2.5 0 0 1 0 5"/></svg>',
+  car: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9L18 10l-2.7-3.4A2 2 0 0 0 13.7 6H8.2a2 2 0 0 0-1.7.9L4 10l-1.6.5C1.7 10.8 1 11.5 1 12.4V16c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><circle cx="17" cy="17" r="2"/><path d="M9 17h6"/></svg>',
+  badge: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.85 8.62a4 4 0 0 1 4.78-4.77 4 4 0 0 1 6.74 0 4 4 0 0 1 4.78 4.78 4 4 0 0 1 0 6.74 4 4 0 0 1-4.77 4.78 4 4 0 0 1-6.75 0 4 4 0 0 1-4.78-4.77 4 4 0 0 1 0-6.76Z"/><path d="m9 12 2 2 4-4"/></svg>',
   lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
   logout: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></svg>',
   users: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
@@ -539,6 +546,11 @@ const UI_STRINGS = {
   'me.tab.parking':   { en: 'Parking',           ar: 'الركن' },
   'me.tab.profile':   { en: 'Profile',           ar: 'الملف' },
   'me.vapps':         { en: 'Stadium parking',    ar: 'تصاريح الركن' },
+  // Request messages: shown as a highlighted callout right above each Send
+  // button in My Hub. Editable in Admin › Client Hub › Request messages.
+  'note.meals':       { en: 'One voucher per meal, per venue, per day. Show its QR code at the counter. A meal you already received as a paper voucher at the Media Desk cannot be claimed again here.', ar: 'قسيمة واحدة لكل وجبة ولكل موقع في اليوم. أظهر رمز QR عند المنضدة. لا يمكن طلب وجبة استلمتها كقسيمة ورقية من مكتب الإعلام.' },
+  'note.tickets':     { en: 'This is a request, not a ticket. AFC approves or declines it, and the printed ticket is handed over at the Media Desk at the MMC (day before the match) or the stadium (matchday).', ar: 'هذا طلب وليس تذكرة. يوافق الاتحاد الآسيوي على الطلب أو يرفضه، وتُسلَّم التذكرة المطبوعة في مكتب الإعلام بالمركز الإعلامي الرئيسي (قبل المباراة بيوم) أو في الملعب (يوم المباراة).' },
+  'note.parking':     { en: 'One request per match. AFC approves or declines it; an approved permit is handed over at the Media Desk.', ar: 'طلب واحد لكل مباراة. يوافق الاتحاد الآسيوي على الطلب أو يرفضه، ويُسلَّم التصريح المعتمد في مكتب الإعلام.' },
   'tickets.mine':     { en: 'Your tickets',      ar: 'تذاكرك' },
   'tickets.matches':  { en: 'Upcoming matches',  ar: 'المباريات القادمة' },
   'tickets.request':  { en: 'Send request',      ar: 'إرسال الطلب' },
@@ -553,6 +565,7 @@ const UI_STRING_GROUPS = [
   { label: 'News & media', keys: ['news.title', 'news.sub', 'news.empty'] },
   { label: 'Transport', keys: ['transport.title', 'transport.sub', 'transport.stadium', 'transport.training', 'transport.empty', 'transport.departures', 'transport.remind', 'transport.reminding', 'transport.status.ON_TIME', 'transport.status.DELAYED', 'transport.status.CANCELLED', 'transport.status.SUSPENDED'] },
   { label: 'Training sessions', keys: ['training.title', 'training.empty', 'training.access.OPEN_MEDIA', 'training.access.FIRST_15_MIN', 'training.access.MIXED_ZONE', 'training.access.CLOSED'] },
+  { label: 'Request messages (My Hub, before sending)', keys: ['note.meals', 'note.tickets', 'note.parking'] },
   { label: 'My Hub', keys: ['me.title', 'me.login.title', 'me.login.sub', 'me.login.sub.acr', 'meals.email.label', 'me.password.label', 'me.acr.label', 'me.login.useAcr', 'me.login.usePassword', 'me.login.forgot', 'me.setpw.title', 'me.setpw.sub', 'me.setpw.new', 'me.setpw.confirm', 'me.setpw.save', 'me.signin', 'me.signout', 'me.tab.meals', 'me.tab.tickets', 'me.tab.parking', 'me.tab.profile', 'me.vapps'] },
 ];
 

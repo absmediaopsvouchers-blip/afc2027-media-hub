@@ -33,6 +33,7 @@
  *   CLIENT HUB  (require x-client-token header — issued by /api/auth/login)
  *     POST   /api/me/password               set a password (first sign-in, or after an admin reset)
  *     GET    /api/me/profile                own profile (photo bib redacted for non-photographers)
+ *     GET    /api/me/summary                own meal / ticket / parking counts for the Profile cards
  *     GET·POST·DEL /api/me/tickets…          match tickets (MT / PPP, into MEO ticketRequests)
  *     GET      /api/me/parking               stadium parking (VAPP) matches + my requests
  *     POST·DEL /api/me/parking/:id/request   file / withdraw a request (into MEO vappRequests)
@@ -72,6 +73,8 @@ const push = require('./push');
 const meoAuth = require('./meo-auth');
 const meoTickets = require('./meo-tickets');
 const meoVapps = require('./meo-vapps');
+const meoVouchers = require('./meo-vouchers');
+const meoSummary = require('./meo-summary');
 const meoDb = require('./meo-db');
 const clientPassword = require('./client-password');
 const {
@@ -97,6 +100,9 @@ const NOT_ACCREDITED_MESSAGE =
 // clears it, and the next sign-in uses the accreditation number again.
 const FORGOT_PASSWORD_HINT =
   'Forgot your password? Please contact an admin at the Media Welcome desk to reset it.';
+// Shown when an MEO admin has switched QR meal vouchers off.
+const QR_VOUCHERS_OFF_MESSAGE =
+  'Meal vouchers are handed out as paper vouchers at the Media Desk for this event. Bring your accreditation.';
 const INVALID_PASSWORD_MESSAGE = 'Incorrect email or password. ' + FORGOT_PASSWORD_HINT;
 const PASSWORD_LOGIN_REQUIRED_MESSAGE =
   'You have already set a password. Please sign in with your email and password. ' + FORGOT_PASSWORD_HINT;
@@ -1009,6 +1015,13 @@ async function issueVoucher(req, res) {
   const locationId = String(req.body.locationId || '').trim();
   const mealType = String(req.body.mealType || '').trim();
 
+  // An MEO admin can switch QR vouchers off (Admin › Service Modules), e.g.
+  // when an event runs on paper vouchers at the desks only.
+  const channels = await meoVouchers.channels();
+  if (!channels.qr) {
+    return res.status(409).json({ code: 'QR_VOUCHERS_OFF', error: QR_VOUCHERS_OFF_MESSAGE });
+  }
+
   const location = await store.getLocation(locationId);
   if (!location) {
     return res.status(400).json({ error: 'Please choose a valid location.' });
@@ -1037,6 +1050,21 @@ async function issueVoucher(req, res) {
       code: 'LIMIT_REACHED',
       error: `Your ${mealType === 'Meal' ? 'Media Café meal' : mealType} voucher at ${location.name} for today has already been issued.`,
       voucher: { ...prior, status: effectiveStatus(prior, date), qr: await voucherQr(prior.id) },
+    });
+  }
+
+  // --- One meal limit with the MEO desks: a paper voucher already handed out
+  // for today's meal (any venue) means no QR one. ---
+  let paper = null;
+  try {
+    paper = await meoVouchers.paperVoucherFor(acr, date, mealType);
+  } catch (err) {
+    return res.status(503).json({ code: 'MEO_UNAVAILABLE', error: 'Could not check your meal record right now. Please try again.' });
+  }
+  if (paper) {
+    return res.status(409).json({
+      code: 'PAPER_VOUCHER_ISSUED',
+      error: `You already received a paper ${mealType === 'Meal' ? 'Media Café meal' : mealType} voucher today${paper.venue ? ` at ${paper.venue}` : ''}.`,
     });
   }
 
@@ -1104,6 +1132,10 @@ async function issueVoucher(req, res) {
   // Transactional audit log — GENERATED. Best-effort (never blocks the issue).
   logVoucher('GENERATED', voucher, { shiftWindow: mealType, location: location.name });
 
+  // Mirror onto the client's MEO profile, so desks and the Central Dashboard
+  // see it and paper is refused for this meal. Best-effort, never blocking.
+  await meoVouchers.recordIssued(voucher, location);
+
   // QR encodes the Voucher ID (generated server-side, so the client needs no
   // QR library or internet connection). The catering scanner reads this id.
   const qr = await voucherQr(voucher.id);
@@ -1130,7 +1162,8 @@ async function listMyVouchers(req, res) {
   const vouchers = await Promise.all(
     list.map(async (v) => ({ ...v, status: effectiveStatus(v, today), qr: await voucherQr(v.id) }))
   );
-  res.json({ date: today, vouchers });
+  const channels = await meoVouchers.channels();
+  res.json({ date: today, vouchers, qrEnabled: channels.qr, qrOffMessage: channels.qr ? '' : QR_VOUCHERS_OFF_MESSAGE });
 }
 
 // Live voucher status — lets the client card flip Pending → Redeemed in real time.
@@ -1494,6 +1527,12 @@ router.post('/me/password', clientWriteLimiter, requireClientForPasswordSetup, w
 
 router.get('/me/profile', requireClient, wrap(async (req, res) => {
   res.json({ profile: sanitizeClientProfileForResponse(req.client) });
+}));
+
+// Counts for the Profile's activity cards: meal vouchers (QR + paper), match
+// ticket requests and parking requests. Counts only, never another client's.
+router.get('/me/summary', requireClient, wrap(async (req, res) => {
+  res.json(await meoSummary.forClient(req.client, store));
 }));
 
 // ---- my meal vouchers -------------------------------------------------------
@@ -2263,6 +2302,8 @@ router.post('/admin/redeem', redeemLimiter, requireRedeemer, wrap(async (req, re
       ? `${req.staff.username} (${req.staff.role} @ ${req.staff.venueName})`
       : (req.role || 'staff'),
   });
+
+  await meoVouchers.recordRedeemed(redeemed);
 
   res.json({ ok: true, code: 'REDEEMED', voucher: redeemed });
 }));

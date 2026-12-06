@@ -36,6 +36,7 @@ const ADMIN_TABS = [
   { id: 'training',  label: 'Training Schedule', group: 'content' },
   // Client Hub — rendered by public/js/admin-hub.js.
   { id: 'clients',   label: 'Client Profiles', group: 'hub' },
+  { id: 'hubmessages', label: 'Request Messages', group: 'hub' },
   { id: 'staff',     label: 'Staff Accounts', group: 'access' },
   { id: 'apptabs',   label: 'App Tabs',    group: 'system' },
   { id: 'design',    label: 'Design',      group: 'system' },
@@ -497,6 +498,7 @@ function renderPanel() {
   // Client Hub sections (public/js/admin-hub.js).
   if (adminState.tab === 'training') return renderTrainingMgr();
   if (adminState.tab === 'clients') return renderClientsMgr();
+  if (adminState.tab === 'hubmessages') return renderRequestMessagesMgr();
   if (adminState.tab === 'apptabs') return renderAppTabsMgr();
   if (adminState.tab === 'design') return renderDesignMgr();
   if (adminState.tab === 'reset') return renderResetMgr();

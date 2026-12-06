@@ -37,6 +37,9 @@ const hubState = {
   seats: {},               // matchId -> GET /me/tickets/:id/seats
   pick: null,              // { matchId, desk, seat, view: 'map' | 'list', zoom }
   parking: null,           // GET /me/parking: MEO matches, my requests and permits
+  qrOff: '',               // set when an MEO admin switched QR meal vouchers off
+  summary: null,           // GET /me/summary: the Profile's activity counts
+  entSel: 'meals',         // which activity card's details are open
 };
 
 let hubPoll = null;
@@ -324,24 +327,49 @@ function hubSignOut() {
 
 /* ---- the credential pass --------------------------------------------------- */
 
+// Category code → the words under it on the pass and in the record.
+const CATEGORY_NAMES = {
+  PRE: 'Press', PHO: 'Photographer', NRH: 'Non-Rights Holder', DIG: 'Digital Content Creator',
+  HB: 'Host Broadcaster', RTV: 'Rights-holding Broadcaster',
+};
+
 function hubPassHtml(p) {
   const code = roleCode(p.category) || '—';
   const zone = code === 'PHO' ? 'ppp' : ['PRE', 'NRH', 'DIG'].includes(code) ? 'mt' : 'other';
+  const acr = p.accreditationNumber || ClientAuth.acr();
+  const role = p.position || CATEGORY_NAMES[code] || '';
   return `<section class="pass pass-${zone}" aria-label="Your accreditation">
     <div class="pass-band">
-      <span class="pass-event">${esc((THEME && THEME.headerSubtitle) || (state.meta && state.meta.event) || 'AFC Asian Cup 2027')}</span>
-      <span class="pass-hole" aria-hidden="true"></span>
+      <span class="pass-event"><span class="pass-live" aria-hidden="true"></span>${esc((THEME && THEME.headerSubtitle) || (state.meta && state.meta.event) || 'AFC Asian Cup 2027')} · Accredited media</span>
+      <button type="button" class="pass-out" id="hub-signout">${ICONS.logout}<span>${tHtml('me.signout')}</span></button>
     </div>
     <div class="pass-body">
-      <div class="pass-code" title="Accreditation category">${esc(code)}</div>
+      <div class="pass-code" title="Accreditation category"><b>${esc(code)}</b><small>${code === 'PHO' ? 'Photo' : 'Media'}</small></div>
       <div class="pass-who">
         <div class="pass-name">${esc(p.fullName || p.email || '')}</div>
         <div class="pass-org">${esc(p.organization || '')}</div>
-        <div class="pass-acr mono">${esc(p.accreditationNumber || ClientAuth.acr())}</div>
+        <div class="pass-tags">
+          ${role ? `<span class="pass-role">${esc(role)}</span>` : ''}
+          <button type="button" class="pass-acr mono" id="hub-copy-acr" data-acr="${esc(acr)}" title="Copy accreditation number"
+            aria-label="Accreditation number ${esc(acr)}, copy">${esc(acr)}${ICONS.copy}</button>
+        </div>
       </div>
     </div>
-    <button type="button" class="pass-out" id="hub-signout">${ICONS.logout}<span>${tHtml('me.signout')}</span></button>
   </section>`;
+}
+
+/** Copy the accreditation number (the desks and forms ask for it). */
+async function copyAcr(btn) {
+  const text = btn.dataset.acr || '';
+  let ok = false;
+  try { await navigator.clipboard.writeText(text); ok = true; } catch (e) {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { ok = document.execCommand('copy'); } catch (err) { ok = false; }
+    ta.remove();
+  }
+  toast(ok ? 'Accreditation number copied.' : 'Could not copy. Long-press the number instead.', ok ? 'success' : 'error');
 }
 
 function hubSectionNav() {
@@ -360,6 +388,8 @@ function hubSectionNav() {
 function wireHubShell() {
   const out = document.getElementById('hub-signout');
   if (out) out.addEventListener('click', hubSignOut);
+  const cp = document.getElementById('hub-copy-acr');
+  if (cp) cp.addEventListener('click', () => copyAcr(cp));
   const nav = document.getElementById('hub-tabs');
   if (nav) {
     nav.addEventListener('click', (e) => {
@@ -407,6 +437,7 @@ async function loadHubMeals() {
   try {
     const r = await API.cget('/me/vouchers');
     hubState.vouchers = r.vouchers || [];
+    hubState.qrOff = r.qrEnabled === false ? (r.qrOffMessage || 'Meal vouchers are handed out at the Media Desk.') : '';
     cacheVouchers(r.date, hubState.vouchers);
   } catch (e) {
     if (e && e.status === 401) { hubErr(e); return; }
@@ -428,7 +459,11 @@ function renderHubMeals() {
     html += `<h2 class="hub-h">${tHtml('meals.today')}</h2>
       <ul class="rows">${list.map(voucherRowHtml).join('')}</ul>`;
   }
-  html += `<h2 class="hub-h">${tHtml('meals.new')}</h2>${mealFormHtml()}`;
+  // An MEO admin can switch QR vouchers off for the event (paper only): the
+  // vouchers already issued today still show, but no new one is offered.
+  html += hubState.qrOff
+    ? `<h2 class="hub-h">${tHtml('meals.new')}</h2><div class="hub-note hub-note-strong" role="note">${ICONS.info}<div class="hub-note-text">${esc(hubState.qrOff)}</div></div>`
+    : `<h2 class="hub-h">${tHtml('meals.new')}</h2>${mealFormHtml()}`;
   el.innerHTML = html;
 
   el.querySelectorAll('[data-vid]').forEach((b) => b.addEventListener('click', () => {
@@ -465,6 +500,16 @@ function mealExhausted(loc, meal) {
   return !!(q && !q.unlimited && q.exhausted);
 }
 
+/**
+ * A request message, shown as a highlighted callout right above the Send
+ * button so it is read before the request goes out. The text is an admin-
+ * editable UI string (Admin › Client Hub › Request messages), bilingual when a
+ * second language is on.
+ */
+function hubNoteHtml(key) {
+  return `<div class="hub-note" role="note">${ICONS.info}<div class="hub-note-text">${tHtml(key)}</div></div>`;
+}
+
 function mealFormHtml() {
   const locs = mealLocations();
   if (!locs.length) return emptyHtml('No venue is serving meals right now.');
@@ -488,8 +533,8 @@ function mealFormHtml() {
     <div class="field"><span class="label" id="meal-label">Meal</span>
       <div class="choice" id="meal-choice" role="radiogroup" aria-labelledby="meal-label"></div></div>
     <div id="meal-alert"></div>
+    ${hubNoteHtml('note.meals')}
     <button class="btn btn-primary btn-block" id="meal-go">${ICONS.ticket}<span>${tHtml('meals.generate')}</span></button>
-    <p class="fine">One voucher per meal, per venue, per day. Show its QR code at the counter.</p>
   </div>`;
 }
 
@@ -988,7 +1033,7 @@ function photoZoneHtml(S) {
 
 function pickBarHtml(S) {
   const P = hubState.pick;
-  return `<div class="pick-choice">
+  return `${hubNoteHtml('note.tickets')}<div class="pick-choice">
       <div class="pick-choice-v">${P.seat ? `<strong>${esc(seatLabel(P.seat))}</strong>` : '<strong>Any free seat</strong>'}
         <small>${P.seat ? '<button type="button" class="link-btn" id="pick-clear">Clear</button>' : 'or choose one above'}</small></div>
       <button type="button" class="btn btn-primary" id="pick-send">${ICONS.check}<span>${tHtml('tickets.request')}</span></button>
@@ -1294,7 +1339,7 @@ function openVappForm(matchId) {
       <input class="input" id="vapp-phone-${id}" type="tel" autocomplete="tel" value="${esc(P.phone || '')}" placeholder="+966 …"></div>`}
     ${f.plate === 'hidden' ? '' : `<div class="field"><label for="vapp-plate-${id}">Vehicle plate${hint(f.plate)}</label>
       <input class="input mono" id="vapp-plate-${id}" maxlength="20" placeholder="Plate number"></div>`}
-    <p class="fine">One request per match. AFC approves or declines it; an approved permit is handed over at the Media Desk.</p>
+    ${hubNoteHtml('note.parking')}
     <div class="editor-actions">
       <button type="button" class="btn btn-ghost btn-sm" data-vapp-cancel>Cancel</button>
       <button type="button" class="btn btn-primary btn-sm" data-vapp-send>${ICONS.check}<span>Send request</span></button>
@@ -1337,17 +1382,83 @@ async function cancelVapp(matchId) {
 // Operations Desk or the VMM corrects it.
 
 async function loadHubProfile() {
+  if (hubState.profile) renderHubProfile();
   try {
-    const prof = await API.cget('/me/profile');
+    const [prof, summary] = await Promise.all([
+      API.cget('/me/profile'),
+      API.cget('/me/summary').catch(() => null),
+    ]);
     hubState.profile = prof.profile;
+    hubState.summary = summary;
     ClientAuth.setProfile(prof.profile);
   } catch (e) { hubErr(e); if (hubBody()) hubBody().innerHTML = ''; return; }
   renderHubProfile();
 }
 
-function profileFactHtml(label, value, mono) {
-  return `<li class="row"><span class="row-main"><span class="row-k">${esc(label)}</span>
-    <span class="row-title ${mono ? 'mono' : ''}">${esc(value || '—')}</span></span></li>`;
+function profileFactHtml(icon, label, value, { mono = false, aside = '', tone = '' } = {}) {
+  return `<li class="rec-row${tone ? ' rec-' + tone : ''}">
+    <span class="rec-icon" aria-hidden="true">${icon}</span>
+    <span class="rec-main"><span class="rec-k">${esc(label)}</span><span class="rec-v${mono ? ' mono' : ''}">${esc(value || '—')}</span></span>
+    ${aside ? `<span class="rec-aside">${aside}</span>` : ''}
+  </li>`;
+}
+
+// The three activity cards: what each counts, and where its "open" link goes.
+function entitlementCards(s) {
+  const m = (s && s.meals) || { available: false };
+  const t = (s && s.tickets) || { available: false };
+  const k = (s && s.parking) || { available: false };
+  return [
+    {
+      id: 'meals', section: 'meals', icon: ICONS.utensils, title: 'Meal vouchers', tone: 'amber', data: m,
+      done: m.used, total: m.total, sub: m.available ? `${m.total} issued · ${m.used} used` : '',
+      stats: [['QR issued', m.qrIssued], ['QR used', m.qrRedeemed], ['Paper', m.paper]],
+      badge: m.available ? `${Math.max(0, (m.qrIssued || 0) - (m.qrRedeemed || 0))} QR not used` : '',
+      note: 'QR vouchers from My Hub and paper vouchers from the Media Desk share one limit per meal.',
+      open: 'Open Meals',
+    },
+    {
+      id: 'tickets', section: 'tickets', icon: ICONS.ticket, title: 'Match tickets', tone: 'green', data: t,
+      done: t.approved, total: t.requested, sub: t.available ? `${t.requested} asked · ${t.approved} approved` : '',
+      stats: [['Pending', t.pending], ['Approved', t.approved], ['Collected', t.collected]],
+      badge: t.available ? `${t.pending || 0} pending` : '',
+      note: 'AFC decides each request. Approved tickets are printed and handed over at the Media Desk.',
+      open: 'Open Tickets',
+    },
+    {
+      id: 'parking', section: 'parking', icon: ICONS.car, title: 'Stadium parking', tone: 'indigo', data: k,
+      done: k.collected, total: k.approved, sub: k.available ? `${k.approved} approved · ${k.collected} collected` : '',
+      stats: [['Pending', k.pending], ['Approved', k.approved], ['Collected', k.collected]],
+      badge: k.available ? `${Math.max(0, (k.approved || 0) - (k.collected || 0))} to collect` : '',
+      note: 'Approved parking permits are collected at the Media Desk.',
+      open: 'Open Parking',
+    },
+  ];
+}
+
+function entitlementCardHtml(c, active) {
+  const ok = c.data && c.data.available;
+  const total = ok ? Number(c.total) || 0 : 0;
+  const done = ok ? Number(c.done) || 0 : 0;
+  const pct = total ? Math.round((done / total) * 100) : 0;
+  return `<button type="button" class="ent ent-${c.tone}${active ? ' active' : ''}" data-ent="${c.id}" aria-pressed="${active}">
+    <span class="ent-top"><span class="ent-icon">${c.icon}</span>${ok && total ? `<span class="ent-pct">${pct}%</span>` : ''}</span>
+    <span class="ent-num">${ok ? `${done}<small> / ${total}</small>` : '—'}</span>
+    <span class="ent-title">${esc(c.title)}</span>
+    <span class="ent-bar" aria-hidden="true"><span style="width:${pct}%"></span></span>
+    <span class="ent-sub">${ok ? esc(c.sub) : 'Not available right now'}</span>
+  </button>`;
+}
+
+function entitlementDetailHtml(c) {
+  const ok = c.data && c.data.available;
+  if (!ok) return `<div class="ent-detail"><p class="ent-note">${esc(c.title)} come from the MEO Desk Portal, which cannot be reached right now.</p></div>`;
+  return `<div class="ent-detail">
+    <div class="ent-detail-h"><strong>${esc(c.title)}</strong>${c.badge ? `<span class="ent-badge ent-${c.tone}">${esc(c.badge)}</span>` : ''}</div>
+    <div class="ent-stats">${c.stats.map(([k, v]) => `<div><b>${Number(v) || 0}</b><small>${esc(k)}</small></div>`).join('')}</div>
+    <div class="ent-foot"><p class="ent-note">${esc(c.note)}</p>
+      <button type="button" class="link-btn ent-open" data-ent-open="${c.section}">${esc(c.open)} ${ICONS.arrow}</button></div>
+  </div>`;
 }
 
 function renderHubProfile() {
@@ -1356,23 +1467,43 @@ function renderHubProfile() {
   const p = hubState.profile;
   if (!p) { el.innerHTML = emptyHtml('Your accreditation record could not be loaded.'); return; }
 
+  const cards = entitlementCards(hubState.summary);
+  const sel = cards.find((c) => c.id === hubState.entSel) || cards[0];
+  const code = roleCode(p.category);
   const lockers = (p.lockers || []).map((l) => (l.venue ? `${l.code} (${l.venue})` : l.code)).join(', ');
-  const facts = [
-    profileFactHtml('Accreditation number', p.accreditationNumber, true),
-    profileFactHtml('Full name', p.fullName),
-    profileFactHtml('Organisation', p.organization),
-    p.position ? profileFactHtml('Position', p.position) : '',
-    profileFactHtml('Category', p.category),
-    profileFactHtml('Email', p.email),
-    p.phone ? profileFactHtml('Phone', p.phone) : '',
-    profileFactHtml(p.lockers && p.lockers.length > 1 ? 'Lockers' : 'Locker', lockers || 'Not assigned'),
-    profileFactHtml('Welcome gift', p.giftCollected ? 'Collected' : 'Not collected yet'),
+
+  const rows = [
+    profileFactHtml(ICONS.briefcase, 'Position', p.position || CATEGORY_NAMES[code] || ''),
+    profileFactHtml(ICONS.badge, 'Media category', CATEGORY_NAMES[code] ? `${code} · ${CATEGORY_NAMES[code]}` : (p.category || ''),
+      { aside: code ? `<span class="rec-code">${esc(code)}</span>` : '' }),
+    profileFactHtml(ICONS.mail, 'Email', p.email),
+    p.phone ? profileFactHtml(ICONS.phone, 'Phone', p.phone, { mono: true }) : '',
+    profileFactHtml(ICONS.key, p.lockers && p.lockers.length > 1 ? 'Lockers' : 'Locker', lockers || 'Not assigned'),
+    profileFactHtml(ICONS.gift, 'Welcome gift', p.giftCollected ? 'Collected' : 'Not collected yet'),
     canViewPhotoBib(p)
-      ? profileFactHtml('Photo bib', p.photoBibNumber ? `${p.photoBibNumber}${p.photoBibVenue ? ` (${p.photoBibVenue})` : ''}` : 'Not issued yet', true)
+      ? profileFactHtml(ICONS.camera, 'Photo bib', p.photoBibNumber ? `${p.photoBibNumber}${p.photoBibVenue ? ` (${p.photoBibVenue})` : ''}` : 'Not issued yet', { mono: true })
       : '',
+    profileFactHtml(ICONS.shield, 'Accreditation', 'Active', {
+      tone: 'strong', aside: '<span class="rec-synced">Synced from MEO</span>',
+    }),
   ].join('');
 
-  el.innerHTML = `<h2 class="hub-h">Your record</h2>
-    <ul class="rows facts">${facts}</ul>
+  el.innerHTML = `
+    <div class="sec-h"><h2 class="hub-h">Activity</h2><span class="sec-hint">Tap a card for details</span></div>
+    <div class="ent-grid">${cards.map((c) => entitlementCardHtml(c, c.id === sel.id)).join('')}</div>
+    ${entitlementDetailHtml(sel)}
+    <div class="sec-h"><h2 class="hub-h">Your record</h2></div>
+    <ul class="rec">${rows}</ul>
     <p class="hub-help">${ICONS.info}<span>This is your MEO accreditation record. If anything is wrong, visit a Media Operations Desk or speak to your Venue Media Manager (VMM); changes they make show here automatically.</span></p>`;
+
+  el.querySelectorAll('[data-ent]').forEach((b) => b.addEventListener('click', () => {
+    hubState.entSel = b.dataset.ent;
+    renderHubProfile();
+  }));
+  const open = el.querySelector('[data-ent-open]');
+  if (open) open.addEventListener('click', () => {
+    HubNav.section = open.dataset.entOpen;
+    renderMe();
+    scrollViewTop(true);
+  });
 }
