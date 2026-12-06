@@ -30,8 +30,17 @@
     </div>
     <div class="appbar-spacer"></div>
     <div class="appbar-right">
-      <a class="appbar-link" href="/" id="client-link"></a>
-      <button class="appbar-link" id="logout-btn" style="display:none;cursor:pointer"></button>
+      <!-- One account button holds every header action (identity, Client App,
+           Lock) so nothing is pushed off-screen on narrow phones. -->
+      <div class="acct" id="acct" hidden>
+        <button type="button" class="appbar-link acct-btn" id="acct-btn"
+                aria-haspopup="menu" aria-expanded="false" aria-controls="acct-menu"></button>
+        <div class="acct-menu" id="acct-menu" role="menu" hidden>
+          <div class="acct-id" id="acct-id"></div>
+          <a class="acct-item" role="menuitem" href="/" id="client-link"></a>
+          <button type="button" class="acct-item acct-item-danger" role="menuitem" id="logout-btn"></button>
+        </div>
+      </div>
     </div>
   </header>
 

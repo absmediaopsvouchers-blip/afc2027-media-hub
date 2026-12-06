@@ -151,11 +151,11 @@ function init() {
   UrlGuard.grantAdminEntry(); // keep the door open across reloads of this tab
 
   document.getElementById('brand-mark').innerHTML = ICONS.dash;
-  document.getElementById('client-link').innerHTML = ICONS.back + '<span>Client App</span>';
-
+  wireAccountMenu();
   const logout = document.getElementById('logout-btn');
-  logout.innerHTML = ICONS.logout + '<span>Lock</span>';
+  logout.innerHTML = ICONS.logout + '<span>Lock &amp; sign out</span>';
   logout.addEventListener('click', async () => {
+    closeAccountMenu();
     if (Admin.isStaff()) { try { await API.post('/admin/logout', {}, true); } catch (e) { /* non-fatal */ } }
     Admin.clear();
     teardownTransients();
@@ -177,36 +177,79 @@ function init() {
 
 /* ---- login gate ----------------------------------------------------------- */
 
+/* ---- account menu (app bar) ---------------------------------------------- */
+
 /**
- * Paint a small badge next to the app-bar Lock button showing the current role
- * ("Editor" / "Volunteer") — full admins get no badge so the header stays
- * clean. Rebuilds in place; safe to call on every render.
+ * The app bar carries a single account button; identity, "Client App" and
+ * "Lock & sign out" live in the dropdown it opens. Earlier the role chip,
+ * venue chip, Client App link and Lock button sat side by side, which pushed
+ * Lock off-screen on phones (e.g. iPhone 15 Pro Max with a long venue name).
  */
-function renderRoleBadge() {
-  const bar = document.querySelector('.appbar-right');
-  if (!bar) return;
-  const existing = document.getElementById('role-badge');
-  if (existing) existing.remove();
-  let label = '';
-  let cls = '';
-  let extra = '';
+const ACCT_CHEVRON = '<svg class="acct-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
+
+function wireAccountMenu() {
+  const btn = document.getElementById('acct-btn');
+  const menu = document.getElementById('acct-menu');
+  document.getElementById('client-link').innerHTML = ICONS.back + '<span>Client App</span>';
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (menu.hidden) openAccountMenu(); else closeAccountMenu();
+  });
+  document.addEventListener('click', (e) => {
+    if (!menu.hidden && !document.getElementById('acct').contains(e.target)) closeAccountMenu();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !menu.hidden) { closeAccountMenu(); btn.focus(); }
+  });
+  window.addEventListener('resize', () => closeAccountMenu());
+}
+
+function openAccountMenu() {
+  const menu = document.getElementById('acct-menu');
+  menu.hidden = false;
+  document.getElementById('acct-btn').setAttribute('aria-expanded', 'true');
+  const first = menu.querySelector('.acct-item');
+  if (first) first.focus({ preventScroll: true });
+}
+
+function closeAccountMenu() {
+  const menu = document.getElementById('acct-menu');
+  if (!menu || menu.hidden) return;
+  menu.hidden = true;
+  document.getElementById('acct-btn').setAttribute('aria-expanded', 'false');
+}
+
+/**
+ * Fill the account button and the identity block at the top of its menu with
+ * the current role ("Editor" / "Volunteer" / staff role + venue). Full admins
+ * read "Admin". Rebuilds in place; safe to call on every render.
+ */
+function renderAccountMenu() {
+  let label = 'Admin';
+  let cls = 'role-badge role-badge-admin';
+  let detail = '';
+  let scope = 'Full access';
   if (Admin.isStaff()) {
     const s = Admin.staff() || {};
-    const roleLabel = (STAFF_ROLES.find((r) => r.v === s.role) || {}).label || 'Staff';
-    label = `${roleLabel} · ${s.username || ''}`;
+    label = (STAFF_ROLES.find((r) => r.v === s.role) || {}).label || 'Staff';
     cls = 'role-badge role-badge-staff';
-    extra = s.venueName ? `<span class="role-badge-venue" title="Assigned venue">${ICONS.map} ${esc(s.venueName)}</span>` : '';
-  } else if (Admin.isEditor()) { label = 'Editor'; cls = 'role-badge role-badge-editor'; }
-  else if (Admin.isBroadcastVolunteer()) { label = 'Broadcast Vol.'; cls = 'role-badge role-badge-broadcast'; }
-  else if (Admin.isVolunteer()) { label = 'Volunteer'; cls = 'role-badge role-badge-volunteer'; }
-  if (!label) return;
-  const chip = document.createElement('span');
-  chip.id = 'role-badge';
-  chip.className = cls;
-  chip.title = `Signed in as ${label}${Admin.isStaff() ? ' — venue-scoped access' : ' — limited access'}`;
-  chip.innerHTML = `${ICONS.shield}<span>${esc(label)}</span>${extra}`;
-  const logout = document.getElementById('logout-btn');
-  bar.insertBefore(chip, logout);
+    scope = 'Venue-scoped access';
+    detail = [
+      s.username ? `<div class="acct-user">${esc(s.username)}</div>` : '',
+      s.venueName ? `<div class="acct-venue">${ICONS.map}<span>${esc(s.venueName)}</span></div>` : '',
+    ].join('');
+  } else if (Admin.isEditor()) { label = 'Editor'; cls = 'role-badge role-badge-editor'; scope = 'Limited access'; }
+  else if (Admin.isBroadcastVolunteer()) { label = 'Broadcast Vol.'; cls = 'role-badge role-badge-broadcast'; scope = 'Limited access'; }
+  else if (Admin.isVolunteer()) { label = 'Volunteer'; cls = 'role-badge role-badge-volunteer'; scope = 'Limited access'; }
+
+  const btn = document.getElementById('acct-btn');
+  btn.innerHTML = `${ICONS.shield}<span class="acct-btn-label">${esc(label)}</span>${ACCT_CHEVRON}`;
+  btn.setAttribute('aria-label', `Account menu — signed in as ${label}`);
+  document.getElementById('acct-id').innerHTML = `
+    <div class="acct-id-eyebrow">Signed in as</div>
+    <span class="${cls}">${ICONS.shield}<span>${esc(label)}</span></span>
+    ${detail ? `<div class="acct-id-detail">${detail}</div>` : ''}
+    <div class="acct-id-scope">${esc(scope)}</div>`;
 }
 
 /**
@@ -248,9 +291,8 @@ function refreshLoginIdentity() {
  */
 function showLogin(err) {
   teardownTransients();
-  const badge = document.getElementById('role-badge');
-  if (badge) badge.remove();
-  document.getElementById('logout-btn').style.display = 'none';
+  closeAccountMenu();
+  document.getElementById('acct').hidden = true;
   document.body.classList.add('login-mode');
 
   const mode = sessionStorage.getItem('mh.loginMode') === 'key' ? 'key' : 'staff';
@@ -385,10 +427,10 @@ function visibleTabs() {
 
 function showDashboard() {
   document.body.classList.remove('login-mode');
-  document.getElementById('logout-btn').style.display = '';
+  document.getElementById('acct').hidden = false;
   if (Admin.isVolunteer() || Admin.isBroadcastVolunteer() || Admin.isStaff()) adminState.tab = 'redeem';
   else if (Admin.isEditor() && !EDITOR_TAB_IDS.includes(adminState.tab)) adminState.tab = 'news';
-  renderRoleBadge();
+  renderAccountMenu();
   const tabs = visibleTabs();
   // Full admins get the grouped section nav; scoped roles (staff / volunteer /
   // editor) only see a couple of tabs so the flat pill row stays cleaner.
