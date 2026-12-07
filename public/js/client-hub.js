@@ -309,6 +309,7 @@ function resetHubData() {
   hubState.voucherOpen = null;
   hubState.tickets = null;
   hubState.seats = {};
+  closePickSheet();
   hubState.pick = null;
   hubState.parking = null;
 }
@@ -860,6 +861,7 @@ async function openSeatPicker(matchId) {
 }
 
 function closeSeatPicker() {
+  closePickSheet();
   hubState.pick = null;
   renderHubTickets();
 }
@@ -893,9 +895,9 @@ function renderSeatPicker() {
       <li><i class="sw sw-free"></i>Available</li><li><i class="sw sw-off"></i>Unavailable</li>
       <li><i class="sw sw-on">✓</i>Your choice</li>
     </ul>
-    <p class="fine">Your choice is a preference: AFC confirms the final ${S.zone === 'MT' ? 'seat' : 'position'}.</p>
-    <div id="pick-body">${body}</div>
-    <div class="pick-bar" id="pick-bar">${pickBarHtml(S)}</div>`;
+    <p class="fine">Tap a free ${S.zone === 'MT' ? 'seat' : 'position'} to request it. Your choice is a preference: AFC confirms the final ${S.zone === 'MT' ? 'seat' : 'position'}.
+      <button type="button" class="link-btn pick-any" id="pick-any">No preference? Request any free ${S.zone === 'MT' ? 'seat' : 'position'}</button></p>
+    <div id="pick-body">${body}</div>`;
 
   document.getElementById('pick-back').addEventListener('click', closeSeatPicker);
   el.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => { P.view = b.dataset.view; renderSeatPicker(); }));
@@ -1031,15 +1033,63 @@ function photoZoneHtml(S) {
     </div>${notice}${z === 'tribune' ? tribunePhotoHtml(S) : pitchHtml(S)}`;
 }
 
-function pickBarHtml(S) {
+/*
+ * The request popup. The seat map gets the whole screen; picking a seat (or
+ * "any free seat") opens this centred card with the choice, AFC's message and
+ * the Send button. Closing it drops the choice, so the map is clean again.
+ */
+function pickSheetHtml(S) {
   const P = hubState.pick;
-  return `${hubNoteHtml('note.tickets')}<div class="pick-choice">
-      <div class="pick-choice-v">${P.seat ? `<strong>${esc(seatLabel(P.seat))}</strong>` : '<strong>Any free seat</strong>'}
-        <small>${P.seat ? '<button type="button" class="link-btn" id="pick-clear">Clear</button>' : 'or choose one above'}</small></div>
-      <button type="button" class="btn btn-primary" id="pick-send">${ICONS.check}<span>${tHtml('tickets.request')}</span></button>
-    </div>
-    <details class="pick-note" id="pick-note"${P.noteOpen ? " open" : ""}><summary>Add a note for AFC <small>(optional)</small></summary>
-      <textarea class="textarea" id="pick-notes" maxlength="500" rows="2" aria-label="Note for AFC" placeholder="e.g. covering both teams, need a power socket"></textarea></details>`;
+  const m = (hubState.tickets.matches || []).find((x) => x.id === P.matchId) || { id: P.matchId, teams: [] };
+  const unit = S.zone === 'MT' ? 'seat' : 'position';
+  return `<div class="pick-sheet" role="dialog" aria-modal="true" aria-labelledby="pick-sheet-title">
+      <button type="button" class="pick-sheet-x" id="pick-sheet-close" aria-label="Close">${ICONS.close}</button>
+      <div class="stub-kicker">Request ${P.seat ? `this ${unit}` : `any free ${unit}`}</div>
+      <h2 class="pick-sheet-title" id="pick-sheet-title">${P.seat ? esc(seatLabel(P.seat)) : `Any free ${unit}`}</h2>
+      <div class="pick-sheet-match">${esc(teamsOf(m))} · ${esc(matchWhen(m.kickoffAt || m.date))}</div>
+      ${hubNoteHtml('note.tickets')}
+      <label class="pick-sheet-label" for="pick-notes">Note for AFC <small>(optional)</small></label>
+      <textarea class="textarea" id="pick-notes" maxlength="500" rows="2" placeholder="e.g. covering both teams, need a power socket">${esc(P.notes || '')}</textarea>
+      <div class="pick-sheet-actions">
+        <button type="button" class="btn btn-primary" id="pick-send">${ICONS.check}<span>${tHtml('tickets.request')}</span></button>
+        <button type="button" class="btn btn-ghost" id="pick-cancel">${P.seat ? `Choose another ${unit}` : 'Cancel'}</button>
+      </div>
+    </div>`;
+}
+
+function closePickSheet() {
+  const ov = document.getElementById('pick-sheet');
+  if (!ov) return;
+  document.removeEventListener('keydown', ov._onKey, true);
+  window.removeEventListener('hashchange', ov._onNav);
+  ov.remove();
+}
+
+function openPickSheet(S) {
+  closePickSheet();
+  const P = hubState.pick;
+  const ov = document.createElement('div');
+  ov.id = 'pick-sheet';
+  ov.className = 'pick-overlay';
+  ov.innerHTML = pickSheetHtml(S);
+  document.body.appendChild(ov);
+
+  // Close = drop the choice and go back to the map as it was.
+  const dismiss = () => {
+    const n = document.getElementById('pick-notes');
+    if (n) P.notes = n.value;
+    closePickSheet();
+    if (hubState.pick && P.seat) { P.seat = ''; renderSeatPickerKeepScroll(); }
+  };
+  ov._onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); dismiss(); } };
+  ov._onNav = () => closePickSheet();
+  document.addEventListener('keydown', ov._onKey, true);
+  window.addEventListener('hashchange', ov._onNav);
+  ov.addEventListener('click', (e) => { if (e.target === ov) dismiss(); });
+  document.getElementById('pick-sheet-close').addEventListener('click', dismiss);
+  document.getElementById('pick-cancel').addEventListener('click', dismiss);
+  document.getElementById('pick-send').addEventListener('click', () => sendTicketRequest(S));
+  document.getElementById('pick-send').focus({ preventScroll: true });
 }
 
 const TM_ZOOM_MIN = 0.2;
@@ -1155,7 +1205,12 @@ function wireSeatPicker(S) {
     const seat = e.target.closest('[data-seat]');
     // A finger lifted at the end of a pinch or a mouse drag is not a tap.
     if (seat && Date.now() - (P.gestureEndedAt || 0) < 350) return;
-    if (seat) { P.seat = P.seat === seat.dataset.seat ? '' : seat.dataset.seat; renderSeatPickerKeepScroll(); return; }
+    if (seat) {
+      P.seat = seat.dataset.seat;
+      renderSeatPickerKeepScroll();
+      openPickSheet(S);
+      return;
+    }
     const pz = e.target.closest('[data-pzone]');
     if (pz) { P.photoZone = pz.dataset.pzone; renderSeatPicker(); return; }
     if (e.target.closest('[data-dismiss-notice]')) { P.noticeDismissed = true; renderSeatPickerKeepScroll(); return; }
@@ -1170,34 +1225,17 @@ function wireSeatPicker(S) {
     }
   });
   wireTribuneGestures();
-  wirePickBar(S);
-}
-
-function wirePickBar(S) {
-  const P = hubState.pick;
-  const bar = document.getElementById('pick-bar');
-  bar.querySelectorAll('[data-seat]').forEach((b) => b.addEventListener('click', () => {
-    P.seat = P.seat === b.dataset.seat ? '' : b.dataset.seat;
-    renderSeatPickerKeepScroll();
-  }));
-  const clear = document.getElementById('pick-clear');
-  if (clear) clear.addEventListener('click', () => { P.seat = ''; renderSeatPickerKeepScroll(); });
-  document.getElementById('pick-send').addEventListener('click', () => sendTicketRequest(S));
-  const note = document.getElementById('pick-note');
-  note.addEventListener('toggle', () => { P.noteOpen = note.open; });
+  document.getElementById('pick-any').addEventListener('click', () => { P.seat = ''; openPickSheet(S); });
 }
 
 /** Repaint after a choice without losing the map's scroll position. */
 function renderSeatPickerKeepScroll() {
   const sc = document.getElementById('tm-scroll');
   const pos = sc ? [sc.scrollLeft, sc.scrollTop] : null;
-  const notes = (document.getElementById('pick-notes') || {}).value || '';
   const y = window.scrollY;
   renderSeatPicker();
   const sc2 = document.getElementById('tm-scroll');
   if (sc2 && pos) { sc2.scrollLeft = pos[0]; sc2.scrollTop = pos[1]; }
-  const n = document.getElementById('pick-notes');
-  if (n) n.value = notes;
   window.scrollTo(0, y);
 }
 
@@ -1208,6 +1246,7 @@ async function sendTicketRequest(S) {
   btn.disabled = true;
   try {
     await API.cpost('/me/tickets/' + encodeURIComponent(P.matchId) + '/request', { seatCode: P.seat, notes });
+    closePickSheet();
     toast('Request sent to AFC. You will see the decision here.', 'success');
     hubState.pick = null;
     delete hubState.seats[S.matchId];
@@ -1217,6 +1256,8 @@ async function sendTicketRequest(S) {
     btn.disabled = false;
     if (e && e.code === 'SEAT_TAKEN') {
       // Someone got there first: reload the map so it shows the truth.
+      P.notes = notes;
+      closePickSheet();
       toast(e.message, 'error');
       try { hubState.seats[P.matchId] = await API.cget('/me/tickets/' + encodeURIComponent(P.matchId) + '/seats'); } catch (x) { /* keep */ }
       P.seat = '';
@@ -1225,6 +1266,7 @@ async function sendTicketRequest(S) {
     }
     hubErr(e);
     if (e && ['ALREADY_REQUESTED', 'ALREADY_HOLDS_TICKET', 'REQUESTS_CLOSED', 'CATEGORY_CLOSED'].includes(e.code)) {
+      closePickSheet();
       hubState.pick = null;
       await loadHubTickets();
     }
