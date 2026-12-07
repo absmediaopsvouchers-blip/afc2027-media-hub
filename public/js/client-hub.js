@@ -832,7 +832,7 @@ function matchCardHtml(m) {
 }
 
 async function withdrawTicketRequest(matchId) {
-  if (!confirm('Withdraw your ticket request for this match?')) return;
+  if (!(await askConfirm({ title: 'Withdraw your ticket request?', body: 'Your request for this match is cancelled. You can send a new one while requests are open.', confirmLabel: 'Withdraw request', cancelLabel: 'Keep it' }))) return;
   try {
     await API.cdel('/me/tickets/' + encodeURIComponent(matchId) + '/request');
     toast('Request withdrawn.', 'success');
@@ -1407,7 +1407,7 @@ async function submitVapp(matchId, host) {
 }
 
 async function cancelVapp(matchId) {
-  if (!confirm('Withdraw this parking permit request?')) return;
+  if (!(await askConfirm({ title: 'Withdraw this parking permit request?', body: 'You can send a new one while requests are open.', confirmLabel: 'Withdraw request', cancelLabel: 'Keep it' }))) return;
   try {
     await API.cdel('/me/parking/' + encodeURIComponent(matchId) + '/request');
     toast('Request withdrawn.', 'success');

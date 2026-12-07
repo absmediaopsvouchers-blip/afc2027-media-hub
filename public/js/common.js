@@ -635,6 +635,112 @@ function bi(record, field) {
   return `<span class="i18n-primary">${esc(primary)}</span><span class="i18n-secondary"${dir}>${esc(sec)}</span>`;
 }
 
+/* ---- in-app dialogs (replace window.confirm / window.prompt) ---------------
+   The browser's own popups open at the top of the window in its own styling
+   (and an installed PWA shows the site address in them). These are centred
+   cards in the app's style, used by both the client app and the admin panel.
+
+     if (!(await askConfirm({ title: 'Delete this route?', body: '…', confirmLabel: 'Delete', tone: 'danger' }))) return;
+     const raw = await askInput({ title: 'Set quota', label: 'Vouchers', initial: '120', type: 'number' });
+     if (raw === null) return;           // cancelled
+
+   title, body, label and hint are plain text (escaped here). tone: 'danger'
+   (red), 'warning' (amber) or 'primary' (gold). Cancel holds the focus in a
+   confirm, so a stray Enter never confirms. */
+
+const UI_DIALOG_TONES = {
+  danger: { cls: 'ui-dlg-danger', icon: 'trash', btn: 'btn-danger-solid' },
+  warning: { cls: 'ui-dlg-warning', icon: 'alert', btn: 'btn-warning-solid' },
+  primary: { cls: 'ui-dlg-primary', icon: 'checkCircle', btn: 'btn-primary' },
+};
+
+function openUiDialog(opts, inner, onReady) {
+  return new Promise((resolve) => {
+    const prev = document.getElementById('ui-dialog');
+    if (prev && prev._close) prev._close(null);
+    const t = UI_DIALOG_TONES[opts.tone] || UI_DIALOG_TONES.danger;
+    const ov = document.createElement('div');
+    ov.id = 'ui-dialog';
+    ov.className = 'ui-dlg-overlay';
+    ov.innerHTML = `<form class="ui-dlg ${t.cls}" role="dialog" aria-modal="true" aria-labelledby="ui-dlg-title" novalidate>
+        <div class="ui-dlg-icon">${ICONS[opts.icon] || ICONS[t.icon]}</div>
+        <h2 class="ui-dlg-title" id="ui-dlg-title">${esc(opts.title || '')}</h2>
+        ${opts.subtitle ? `<p class="ui-dlg-sub">${esc(opts.subtitle)}</p>` : ''}
+        ${opts.body ? `<p class="ui-dlg-body">${esc(opts.body)}</p>` : ''}
+        ${inner}
+        <div class="ui-dlg-actions">
+          <button type="submit" class="btn ${t.btn}" data-ok>${esc(opts.confirmLabel || 'OK')}</button>
+          <button type="button" class="btn btn-ghost" data-cancel>${esc(opts.cancelLabel || 'Cancel')}</button>
+        </div>
+      </form>`;
+    const lastFocus = document.activeElement;
+    let done = false;
+    const close = (value) => {
+      if (done) return;
+      done = true;
+      document.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('hashchange', onNav);
+      ov.remove();
+      if (lastFocus && lastFocus.focus && document.contains(lastFocus)) lastFocus.focus({ preventScroll: true });
+      resolve(value);
+    };
+    ov._close = close;
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(opts.cancelValue); return; }
+      if (e.key !== 'Tab') return;
+      // Keep Tab inside the dialog.
+      const f = [...ov.querySelectorAll('button, input, textarea, select')].filter((x) => !x.disabled);
+      if (!f.length) return;
+      const first = f[0];
+      const last = f[f.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    };
+    const onNav = () => close(opts.cancelValue);
+    document.addEventListener('keydown', onKey, true);
+    window.addEventListener('hashchange', onNav);
+    ov.addEventListener('click', (e) => { if (e.target === ov) close(opts.cancelValue); });
+    ov.querySelector('[data-cancel]').addEventListener('click', () => close(opts.cancelValue));
+    document.body.appendChild(ov);
+    onReady(ov, close);
+  });
+}
+
+/** In-app confirm. Resolves true on confirm, false on cancel. */
+function askConfirm(opts) {
+  const o = { cancelValue: false, ...(typeof opts === 'string' ? { title: opts } : opts) };
+  return openUiDialog(o, '', (ov, close) => {
+    ov.querySelector('form').addEventListener('submit', (e) => { e.preventDefault(); close(true); });
+    ov.querySelector('[data-cancel]').focus({ preventScroll: true });
+  });
+}
+
+/** In-app prompt. Resolves the trimmed text, or null on cancel. */
+function askInput(opts) {
+  const o = { tone: 'primary', icon: 'edit', cancelValue: null, ...opts };
+  const numeric = o.type === 'number';
+  const field = `<label class="ui-dlg-label" for="ui-dlg-input">${esc(o.label || '')}</label>
+    <input class="input" id="ui-dlg-input" type="text" autocomplete="off"
+      ${numeric ? `inputmode="${o.allowNegative ? 'text' : 'numeric'}" pattern="-?[0-9]*"` : ''}
+      value="${esc(o.initial == null ? '' : String(o.initial))}" placeholder="${esc(o.placeholder || '')}">
+    ${o.hint ? `<p class="ui-dlg-hint">${esc(o.hint)}</p>` : ''}
+    <p class="ui-dlg-error" id="ui-dlg-error" hidden></p>`;
+  return openUiDialog(o, field, (ov, close) => {
+    const input = ov.querySelector('#ui-dlg-input');
+    const err = ov.querySelector('#ui-dlg-error');
+    ov.querySelector('form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const v = input.value.trim();
+      const problem = o.validate ? o.validate(v) : '';
+      if (problem) { err.textContent = problem; err.hidden = false; input.focus(); return; }
+      close(v);
+    });
+    input.addEventListener('input', () => { err.hidden = true; });
+    input.focus({ preventScroll: true });
+    input.select();
+  });
+}
+
 /* ---- toast ---------------------------------------------------------------- */
 
 function toast(msg, type) {

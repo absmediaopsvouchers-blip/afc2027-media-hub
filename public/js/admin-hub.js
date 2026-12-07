@@ -136,7 +136,7 @@ function wireClientPasswordReset(acr) {
 }
 
 async function resetClientPassword(acr) {
-  if (!confirm(`Reset the My Hub password for ${acr}? They are signed out on every device and must sign in with their email and accreditation number, then create a new password.`)) return;
+  if (!(await askConfirm({ tone: 'warning', title: `Reset the My Hub password for ${acr}?`, body: 'They are signed out on every device and must sign in with their email and accreditation number, then create a new password.', confirmLabel: 'Reset password' }))) return;
   const btn = document.getElementById('cp-pw-reset');
   if (btn) btn.disabled = true;
   try {
@@ -498,7 +498,7 @@ async function saveTraining(id) {
 }
 
 async function deleteTraining(id) {
-  if (!confirm('Delete this training session?')) return;
+  if (!(await askConfirm({ title: 'Delete this training session?', confirmLabel: 'Delete' }))) return;
   try {
     await API.del('/training-schedule/' + encodeURIComponent(id), true);
     toast('Deleted.', 'success');
@@ -623,7 +623,7 @@ async function uploadNewsDocs(newsId, e) {
 }
 
 async function deleteNewsDoc(newsId, id) {
-  if (!confirm('Remove this document? The file is deleted for good.')) return;
+  if (!(await askConfirm({ title: 'Remove this document?', body: 'The file is deleted for good.', confirmLabel: 'Remove' }))) return;
   try {
     await API.del(`/news/${encodeURIComponent(newsId)}/attachments/${encodeURIComponent(id)}`, true);
     toast('Document removed.', 'success');
@@ -762,7 +762,7 @@ async function publishRouteStatus(route) {
   const statusNote = val('rs-note').trim();
   const changed = status !== (route.status || 'ON_TIME');
   if (changed && status !== 'ON_TIME'
-    && !confirm(`Publish “${status}” for ${route.route}? Everyone tracking a departure today is alerted.`)) return;
+    && !(await askConfirm({ tone: 'warning', title: `Publish “${status}” for ${route.route}?`, body: 'Everyone tracking a departure today is alerted.', confirmLabel: 'Publish' }))) return;
   try {
     const r = await API.post(`/admin/transport/${encodeURIComponent(route.id)}/status`, { status, statusNote }, true);
     const sent = (r.push && r.push.sent) || 0;

@@ -802,6 +802,38 @@ h1, h2, h3, h4 { margin: 0; line-height: 1.25; letter-spacing: -.01em; }
 .att-file svg { width: 17px; height: 17px; flex: none; }
 .att-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+/* In-app confirm / input dialogs (askConfirm, askInput in common.js) */
+.ui-dlg-overlay {
+  position: fixed; inset: 0; z-index: 400;
+  display: flex; align-items: center; justify-content: center;
+  padding: 16px max(16px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+  background: rgba(8, 14, 26, .55); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px);
+  animation: fadeIn .18s ease;
+}
+.ui-dlg {
+  width: 100%; max-width: 420px; max-height: calc(100dvh - 32px); overflow-y: auto;
+  padding: 22px 20px 18px; background: #fff; color: var(--ink);
+  border: 1px solid var(--gold-line); border-radius: 18px;
+  box-shadow: 0 24px 60px -18px rgba(8, 14, 26, .55);
+}
+.ui-dlg-icon { width: 46px; height: 46px; border-radius: 12px; display: grid; place-items: center; margin-bottom: 12px; }
+.ui-dlg-icon svg { width: 22px; height: 22px; }
+.ui-dlg-danger .ui-dlg-icon { background: var(--bad-soft); color: var(--bad); }
+.ui-dlg-warning .ui-dlg-icon { background: var(--warn-soft); color: var(--warn); }
+.ui-dlg-primary .ui-dlg-icon { background: var(--gold-soft); color: var(--gold-text); }
+.ui-dlg-title { font-family: var(--font-display); font-size: 1.3rem; line-height: 1.2; margin: 0; color: var(--ink); }
+.ui-dlg-sub { margin: 4px 0 0; font-size: .9rem; color: var(--muted); }
+.ui-dlg-body { margin: 8px 0 0; font-size: .93rem; line-height: 1.5; color: var(--ink-2); }
+.ui-dlg-label { display: block; margin: 14px 0 6px; font-size: .88rem; font-weight: 600; color: var(--ink-2); }
+.ui-dlg-hint { margin: 6px 0 0; font-size: .8rem; color: var(--muted); }
+.ui-dlg-error { margin: 6px 0 0; font-size: .82rem; font-weight: 600; color: var(--bad); }
+.ui-dlg-actions { display: flex; gap: 8px; margin-top: 18px; }
+.ui-dlg-actions .btn { flex: 1; justify-content: center; }
+.btn-danger-solid { background: var(--bad); color: #fff; }
+.btn-danger-solid:hover:not([disabled]) { background: #b51f1f; }
+.btn-warning-solid { background: var(--warn); color: #fff; }
+.btn-warning-solid:hover:not([disabled]) { background: #9c5f08; }
+
 /* image lightbox */
 .lightbox {
   position: fixed; inset: 0; z-index: 300; display: flex; flex-direction: column;

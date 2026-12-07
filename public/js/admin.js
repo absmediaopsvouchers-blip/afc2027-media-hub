@@ -1127,7 +1127,7 @@ async function saveVenue(id) {
 }
 
 async function deleteVenue(id) {
-  if (!confirm('Delete this venue? It will no longer appear in the client app. Existing vouchers are kept for reporting.')) return;
+  if (!(await askConfirm({ title: 'Delete this venue?', body: 'It will no longer appear in the client app. Existing vouchers are kept for reporting.', confirmLabel: 'Delete venue' }))) return;
   try { await API.del('/locations/' + id, true); toast('Venue deleted.', 'success'); await loadVenues(); }
   catch (e) { handleAdminErr(e); }
 }
@@ -1206,17 +1206,25 @@ async function refreshQuotas() {
     const { venueId, mealType, amount } = b.dataset;
     doTopup({ venueId, date, mealType, amount: Number(amount) });
   }));
-  document.querySelectorAll('[data-qm-custom]').forEach((b) => b.addEventListener('click', () => {
+  document.querySelectorAll('[data-qm-custom]').forEach((b) => b.addEventListener('click', async () => {
     const { venueId, mealType } = b.dataset;
-    const raw = prompt('Add how many vouchers? (use a negative number to reduce, admin only)');
+    const raw = await askInput({
+      title: 'Add vouchers', label: 'How many vouchers to add?', type: 'number', allowNegative: true,
+      placeholder: 'e.g. 20', hint: 'Use a negative number to reduce (admin only).', confirmLabel: 'Add vouchers',
+      validate: (v) => { const n = Number(v); return v && Number.isInteger(n) && n !== 0 ? '' : 'Enter a non-zero whole number.'; },
+    });
     if (raw === null) return;
     const amt = Math.round(Number(raw));
     if (!Number.isFinite(amt) || amt === 0) { toast('Enter a non-zero whole number.', 'error'); return; }
     doTopup({ venueId, date, mealType, amount: amt });
   }));
-  document.querySelectorAll('[data-qm-set]').forEach((b) => b.addEventListener('click', () => {
+  document.querySelectorAll('[data-qm-set]').forEach((b) => b.addEventListener('click', async () => {
     const { venueId, mealType, current } = b.dataset;
-    const raw = prompt('Set the total allocated quota to how many vouchers?', current || '');
+    const raw = await askInput({
+      title: 'Set the allocated quota', label: 'Total vouchers allocated', type: 'number', initial: current || '',
+      confirmLabel: 'Set quota',
+      validate: (v) => { const n = Number(v); return v !== '' && Number.isInteger(n) && n >= 0 ? '' : 'Enter a whole number, 0 or more.'; },
+    });
     if (raw === null) return;
     const n = Math.round(Number(raw));
     if (!Number.isFinite(n) || n < 0) { toast('Enter a non-negative whole number.', 'error'); return; }
@@ -1363,7 +1371,7 @@ function renderMatchdayRow(m, editing) {
 
 function bindMatchdayRowActions(root) {
   root.querySelectorAll('[data-md-del]').forEach((b) => b.addEventListener('click', async () => {
-    if (!confirm('Remove this matchday? Media Café voucher generation at that stadium will be blocked on that date.')) return;
+    if (!(await askConfirm({ title: 'Remove this matchday?', body: 'Media Café voucher generation at that stadium will be blocked on that date.', confirmLabel: 'Remove matchday' }))) return;
     try { await API.del('/admin/matchdays/' + encodeURIComponent(b.dataset.mdDel), true); toast('Matchday removed.', 'success'); refreshMatchdays(); }
     catch (e) { toast(e.message || 'Delete failed.', 'error'); }
   }));
@@ -1482,10 +1490,10 @@ async function refreshStaff() {
     const acc = adminState.staff.find((a) => a.id === b.dataset.staffEdit);
     if (acc) showStaffEditor(acc);
   }));
-  host.querySelectorAll('[data-staff-del]').forEach((b) => b.addEventListener('click', () => {
+  host.querySelectorAll('[data-staff-del]').forEach((b) => b.addEventListener('click', async () => {
     const acc = adminState.staff.find((a) => a.id === b.dataset.staffDel);
     if (!acc) return;
-    if (!confirm(`Delete staff account "${acc.username}"? Any active sessions will be revoked immediately.`)) return;
+    if (!(await askConfirm({ title: `Delete staff account “${acc.username}”?`, body: 'Any active sessions will be revoked immediately.', confirmLabel: 'Delete account' }))) return;
     API.del('/admin/staff/' + encodeURIComponent(acc.id), true)
       .then(() => { toast('Staff account removed.', 'success'); refreshStaff(); })
       .catch(handleAdminErr);
@@ -1752,7 +1760,7 @@ async function saveNews(id) {
 }
 
 async function deleteNews(id) {
-  if (!confirm('Delete this news item? This cannot be undone.')) return;
+  if (!(await askConfirm({ title: 'Delete this news item?', body: 'This cannot be undone.', confirmLabel: 'Delete' }))) return;
   try { await API.del('/news/' + id, true); toast('Deleted.', 'success'); await loadNews(); }
   catch (e) { handleAdminErr(e); }
 }
@@ -1883,7 +1891,7 @@ async function savePress(id) {
 }
 
 async function deletePress(id) {
-  if (!confirm('Delete this press conference?')) return;
+  if (!(await askConfirm({ title: 'Delete this press conference?', confirmLabel: 'Delete' }))) return;
   try { await API.del('/press-conferences/' + id, true); toast('Deleted.', 'success'); await loadPress(); }
   catch (e) { handleAdminErr(e); }
 }
@@ -2062,7 +2070,7 @@ async function saveTransport(id) {
 }
 
 async function deleteTransport(id) {
-  if (!confirm('Delete this shuttle route?')) return;
+  if (!(await askConfirm({ title: 'Delete this shuttle route?', confirmLabel: 'Delete' }))) return;
   try { await API.del('/transport/' + id, true); toast('Deleted.', 'success'); await loadTransport(); }
   catch (e) { handleAdminErr(e); }
 }
@@ -2165,7 +2173,7 @@ async function saveCategory(id) {
 }
 
 async function deleteCategory(id) {
-  if (!confirm('Delete this category? Existing news keeps its label but loses the colour.')) return;
+  if (!(await askConfirm({ title: 'Delete this category?', body: 'Existing news keeps its label but loses the colour.', confirmLabel: 'Delete' }))) return;
   try { await API.del('/categories/' + id, true); toast('Category deleted.', 'success'); await loadCategoriesAdmin(); }
   catch (e) { handleAdminErr(e); }
 }
@@ -2288,7 +2296,7 @@ async function saveName(kind, id) {
 }
 
 async function deleteName(kind, id) {
-  if (!confirm('Delete this entry? Existing records keep their text label.')) return;
+  if (!(await askConfirm({ title: 'Delete this entry?', body: 'Existing records keep their text label.', confirmLabel: 'Delete' }))) return;
   try { await API.del(NAME_MASTERS[kind].endpoint + '/' + id, true); toast('Deleted.', 'success'); await loadNameMaster(kind); }
   catch (e) { handleAdminErr(e); }
 }
@@ -2494,7 +2502,7 @@ async function saveBuiltInTabs() {
 }
 
 async function resetBuiltInTabs() {
-  if (!confirm('Reset all built-in tabs to their default label, icon, order, and clear the default landing tab?')) return;
+  if (!(await askConfirm({ tone: 'warning', title: 'Reset all built-in tabs?', body: 'Each tab goes back to its default label, icon and order, and the default landing tab is cleared.', confirmLabel: 'Reset tabs' }))) return;
   try {
     const r = await API.put('/theme', { builtInTabs: {}, defaultTab: '' }, true);
     adminState.builtInTabs = (r && r.builtInTabs) || {};
@@ -2626,7 +2634,7 @@ async function saveAppTab(id) {
 }
 
 async function deleteAppTab(id) {
-  if (!confirm('Remove this tab from the client app?')) return;
+  if (!(await askConfirm({ title: 'Remove this tab from the client app?', confirmLabel: 'Remove tab' }))) return;
   try {
     const r = await API.del('/admin/tabs/' + id, true);
     adminState.appTabs = r.tabs || [];
@@ -2662,7 +2670,7 @@ function renderResetMgr() {
 }
 
 async function doResetVouchers() {
-  if (!confirm('Final check: permanently delete ALL voucher data? This cannot be undone.')) return;
+  if (!(await askConfirm({ title: 'Final check: delete ALL voucher data?', body: 'Every voucher is permanently deleted. This cannot be undone.', confirmLabel: 'Delete all vouchers' }))) return;
   const btn = document.getElementById('reset-go');
   btn.disabled = true;
   btn.innerHTML = `<span class="spinner" style="width:16px;height:16px;border-width:2px;margin:0"></span><span>Resetting…</span>`;
@@ -2930,7 +2938,7 @@ async function saveDesign() {
 }
 
 async function resetDesign() {
-  if (!confirm('Reset all design settings to the defaults?')) return;
+  if (!(await askConfirm({ tone: 'warning', title: 'Reset all design settings?', body: 'Everything goes back to the defaults.', confirmLabel: 'Reset design' }))) return;
   try {
     await API.put('/theme', { brandColor: '', accentColor: '', bgColor: '', font: 'IBM Plex Sans', headerTitle: '', headerSubtitle: '', logo: '', appIcon: '', background: '', secondLanguage: '', uiStrings: {} }, true);
     toast('Reset to defaults — reloading…', 'success');
