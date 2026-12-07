@@ -31,10 +31,10 @@ test('lists matches with the request window and category closures', async () => 
   assert.equal(r.zone, 'MT');
   const byId = Object.fromEntries(r.matches.map((m) => [m.id, m]));
   assert.equal(byId.M01.requestsOpen, true);
-  assert.equal(byId.M02.requestsOpen, false, 'inside the 48 h deadline');
+  assert.equal(byId.M02.requestsOpen, false, 'more than 48 h before kick-off: not open yet');
   assert.equal(byId.M03.closedForRole, true);
   assert.equal(byId.M03.requestsOpen, false);
-  assert.deepEqual(r.matches.map((m) => m.id), ['M02', 'M01', 'M03'], 'soonest first');
+  assert.deepEqual(r.matches.map((m) => m.id), ['M01', 'M02', 'M03'], 'soonest first');
 });
 
 test('match cards: number, stage from the AFC schedule, phase and yes/no availability', async () => {
@@ -47,10 +47,12 @@ test('match cards: number, stage from the AFC schedule, phase and yes/no availab
   assert.equal(byId.M01.stage, 'Group A');
   assert.equal(byId.M01.phase, 'open');
   assert.deepEqual(byId.M01.availability, { tribune: true });
-  assert.equal(byId.M02.phase, 'closed', 'past the deadline');
+  assert.equal(byId.M02.phase, 'soon', 'opens 48 h before kick-off');
+  assert.ok(byId.M02.opensAt && Date.parse(byId.M02.opensAt) === Date.parse(byId.M02.kickoffAt) - 48 * 3600 * 1000, 'opensAt is kick-off minus 48 h');
+  assert.equal(byId.M01.closesAt && Date.parse(byId.M01.closesAt), Date.parse(byId.M01.kickoffAt), 'requests close at kick-off');
   assert.equal(byId.M03.phase, 'closed', 'PRE closed for this match');
   assert.equal(byId.M40.stage, 'Round of 16');
-  assert.equal(byId.M40.phase, 'soon', 'switched off, deadline still ahead');
+  assert.equal(byId.M40.phase, 'soon', 'switched off, kick-off still ahead');
   assert.equal(byId.M40.availability, null, 'no availability for a match that cannot be picked');
 });
 

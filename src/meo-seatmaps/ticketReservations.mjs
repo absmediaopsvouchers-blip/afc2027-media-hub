@@ -15,11 +15,14 @@
 //   ticketRequests/{acr}__{matchId}        one request per client per match
 //                                          (a client holds one ticket per match)
 //
-// Operating model (user decisions, 2026-11-24, revised 2026-11-26):
+// Operating model (user decisions, 2026-11-24, revised 2026-11-26 and
+// 2026-12-07):
 //   • Two phases per match:
-//       1. Requests — while a zone's reservations are on, until `cutoffHours`
-//          (48) before kick-off. Media request from the QR page, desk
-//          volunteers register them at the Media Desk. A request NEVER holds a
+//       1. Requests — while a zone's reservations are on, from `cutoffHours`
+//          (48) before kick-off until kick-off (the field keeps its old name:
+//          it is now when requests OPEN, not when they close). Media
+//          request from the QR page, desk volunteers register them at the
+//          Media Desk. A request NEVER holds a
 //          seat: the seat stays available, and several requests may name the
 //          same preferred seat. Admins/managers filter the queue and approve
 //          (assign a seat → Awaiting collection) or decline.
@@ -113,18 +116,24 @@ export function kickoffMs(match) {
   return new Date(`${match.date}T${hh}:${mm}:00+03:00`).getTime()
 }
 
-export function cutoffMs(match, cfg) {
+/**
+ * When requests are taken for this match: from `cutoffHours` (48) before
+ * kick-off until kick-off — half-open [opensAt, closesAt), in ms.
+ */
+export function requestWindow(match, cfg) {
   const k = kickoffMs(match)
-  return Number.isFinite(k) ? k - (cfg?.cutoffHours || DEFAULT_CUTOFF_HOURS) * HOUR_MS : NaN
+  if (!Number.isFinite(k)) return { opensAt: NaN, closesAt: NaN }
+  return { opensAt: k - (cfg?.cutoffHours || DEFAULT_CUTOFF_HOURS) * HOUR_MS, closesAt: k }
 }
 
 const msOf = (now) => (typeof now === 'number' ? now : new Date(now).getTime())
 
-/** Requests for this zone are being taken now: switch on, before the deadline. */
+/** Requests for this zone are being taken now: switch on, inside the request window. */
 export function requestsOpen(match, zone, cfg, now = Date.now()) {
   if (!match || !cfg?.[zone]) return false
-  const cut = cutoffMs(match, cfg)
-  return Number.isFinite(cut) && msOf(now) < cut
+  const w = requestWindow(match, cfg)
+  const t = msOf(now)
+  return Number.isFinite(w.opensAt) && t >= w.opensAt && t < w.closesAt
 }
 
 /**
@@ -146,7 +155,7 @@ export function qrRequestOpen(match, zone, cfg, now = Date.now()) {
 
 /**
  * Where a match stands, for the desk's status strip:
- *   requests  { open, any, closesAt }   — any = a zone's reservations are on
+ *   requests  { open, any, opensAt, closesAt } — any = a zone's reservations are on
  *   issuing   { state, opensAt, closesAt } from tickets.windowState (passed in)
  *   kickoff   ms
  *   phase     'requests' | 'between' | 'issuing' | 'closed'
@@ -154,14 +163,14 @@ export function qrRequestOpen(match, zone, cfg, now = Date.now()) {
 export function matchPhase(match, cfg, issuing, now = Date.now()) {
   const t = msOf(now)
   const any = !!(cfg?.MT || cfg?.PPP)
-  const closesAt = cutoffMs(match, cfg)
-  const open = any && Number.isFinite(closesAt) && t < closesAt
+  const { opensAt, closesAt } = requestWindow(match, cfg)
+  const open = any && Number.isFinite(opensAt) && t >= opensAt && t < closesAt
   const ko = kickoffMs(match)
   let phase = 'between'
   if (issuing?.state === 'open') phase = 'issuing'
   else if (issuing?.state === 'closed') phase = 'closed'
   else if (open) phase = 'requests'
-  return { requests: { open, any, closesAt }, kickoff: ko, phase }
+  return { requests: { open, any, opensAt, closesAt }, kickoff: ko, phase }
 }
 
 // ---- requests ------------------------------------------------------------------

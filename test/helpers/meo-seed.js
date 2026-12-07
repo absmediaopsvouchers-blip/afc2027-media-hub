@@ -4,8 +4,8 @@
  * MEO Desk Portal documents for the Media Tickets tests and the local
  * fake-MEO server: KAS with its real tribune drawing, PAF without overrides.
  *
- *   M01  KAS, in 6 days  — requests open (MT + PPP)
- *   M02  PAF, tomorrow   — inside the 48 h deadline: closed
+ *   M01  KAS, tomorrow   — inside the 48 h before kick-off: requests open (MT + PPP)
+ *   M02  PAF, in 6 days  — requests not open yet (they open 48 h before kick-off)
  *   M03  KAS, in 8 days  — PRE closed for this match
  *
  * Stadium parking (publicMatches, read by meo-vapps.js), window 48 → 24 h:
@@ -44,8 +44,8 @@ function meoSeed(now = Date.now()) {
     },
     'ticketVenues/KAS': { venueName: '[KAS] King Abdullah Sports City' },
     'ticketVenues/PAF': { venueName: '[PAF] Prince Abdullah Al-Faisal Sports City' },
-    ...match('M01', 'KAS', '[KAS] King Abdullah Sports City', 6),
-    ...match('M02', 'PAF', '[PAF] Prince Abdullah Al-Faisal Sports City', 1, { teams: ['Qatar', 'Iran'] }),
+    ...match('M01', 'KAS', '[KAS] King Abdullah Sports City', 1),
+    ...match('M02', 'PAF', '[PAF] Prince Abdullah Al-Faisal Sports City', 6, { teams: ['Qatar', 'Iran'] }),
     ...match('M03', 'KAS', '[KAS] King Abdullah Sports City', 8, { teams: ['Korea Republic', 'Australia'], closedRoles: ['PRE'] }),
     // A taken desk seat, a blocked one, and a taken pitch position at M01.
     'ticketMatches/M01/seatMaps/MT-01': { seats: { 'MT-D017-A': 'A', 'MT-D017-B': 'B' } },

@@ -205,13 +205,14 @@ async function listForClient(client, now = Date.now()) {
     if (!m.date || m.date < today) continue;
     const cfg = R.matchReservations(m, settings.reservations);
     const zoneOn = !!(zone && cfg[zone]);
-    const cut = R.cutoffMs(m, cfg);
+    // Requests open cutoffHours (48) before kick-off and close at kick-off.
+    const win = R.requestWindow(m, cfg);
     const closedForRole = A.matchClosedRoles(m).includes(role);
     const request = requests.get(m.id) || null;
     const ticket = claims.get(m.id) || null;
     const requestsOpen = !!zone && !closedForRole && m.status !== 'closed' && R.requestsOpen(m, zone, cfg, now);
     const phase = requestsOpen ? 'open'
-      : (closedForRole || m.status === 'closed' || (Number.isFinite(cut) && now >= cut)) ? 'closed'
+      : (closedForRole || m.status === 'closed' || (Number.isFinite(win.closesAt) && now >= win.closesAt)) ? 'closed'
         : 'soon';
     // Whether each seat area still has a seat, for a match the client can
     // still pick in. Yes/no only: how many are left stays with the desks.
@@ -242,7 +243,8 @@ async function listForClient(client, now = Date.now()) {
       date: m.date,
       kickoffTime: m.kickoffTime || '',
       kickoffAt: kickoffIso(m, R),
-      closesAt: Number.isFinite(cut) ? new Date(cut).toISOString() : null,
+      opensAt: Number.isFinite(win.opensAt) ? new Date(win.opensAt).toISOString() : null,
+      closesAt: Number.isFinite(win.closesAt) ? new Date(win.closesAt).toISOString() : null,
       zoneOn,
       closedForRole,
       requestsOpen,

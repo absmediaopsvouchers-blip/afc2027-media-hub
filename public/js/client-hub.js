@@ -809,12 +809,15 @@ function matchCardHtml(m) {
   if (m.ticket || m.request) {
     foot = '<span class="mcard-note">Details above, under your requests and tickets.</span>';
   } else if (m.phase === 'open') {
-    foot = `<span class="mcard-note">Requests close ${esc(matchWhen(m.closesAt))}</span>
+    foot = `<span class="mcard-note">Open until kick-off</span>
       <button type="button" class="btn btn-primary btn-sm" data-pick="${esc(m.id)}">Select Seat →</button>`;
   } else if (m.closedForRole) {
     foot = `<span class="mcard-note">${esc(T.role)} tickets are closed for this match.</span>`;
   } else if (m.phase === 'soon') {
-    foot = '<span class="mcard-note">Requests are not open yet.</span>';
+    // Requests open 48 h before kick-off (MEO's cutoffHours) and run until kick-off.
+    foot = m.opensAt
+      ? `<span class="mcard-note">Requests open ${esc(matchWhen(m.opensAt))}</span>`
+      : '<span class="mcard-note">Requests are not open yet.</span>';
   } else {
     foot = '<span class="mcard-note">Requests have closed. The Media Desk hands out any free seats first come, first served.</span>';
   }
@@ -889,7 +892,7 @@ function renderSeatPicker() {
     <header class="pick-head">
       <div class="stub-kicker">${esc(S.zone === 'PPP' && P.photoZone === 'tribune' ? 'Tribune Photo Seats' : S.zoneName)} · ${esc(S.venueName.replace(/^\[[A-Z0-9]+\]\s*/, ''))}</div>
       <h2 class="pick-title">${esc(teamsOf(m))}</h2>
-      <div class="stub-when">${esc(matchWhen(m.kickoffAt || m.date))}${m.closesAt ? ` · requests close ${esc(matchWhen(m.closesAt))}` : ''}</div>
+      <div class="stub-when">${esc(matchWhen(m.kickoffAt || m.date))}${m.closesAt ? ' · requests open until kick-off' : ''}</div>
     </header>
     <ul class="legend" aria-label="Key">
       <li><i class="sw sw-free"></i>Available</li><li><i class="sw sw-off"></i>Unavailable</li>
