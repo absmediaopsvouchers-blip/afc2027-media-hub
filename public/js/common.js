@@ -411,6 +411,7 @@ const ICONS = {
   shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
   megaphone: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l18-7v16z"/><path d="M11 11v6a3 3 0 0 1-6 0v-1"/></svg>',
   home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12l9-9 9 9"/><path d="M5 10v10a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V10"/></svg>',
+  stadium: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="12" rx="10" ry="5"/><ellipse cx="12" cy="12" rx="5" ry="2"/><path d="M2 12v3c0 2.8 4.5 5 10 5s10-2.2 10-5v-3"/><path d="M5 8.4V3M19 8.4V3M3.5 3h3M17.5 3h3"/></svg>',
 };
 
 // Curated icon gallery for the Admin → App Tabs icon picker. Names refer to
@@ -419,7 +420,7 @@ const TAB_ICON_GALLERY = [
   'ticket', 'mic', 'news', 'bus', 'calendar', 'map', 'coffee', 'utensils',
   'info', 'star', 'heart', 'globe', 'wifi', 'trophy', 'play', 'video',
   'camera', 'building', 'file', 'award', 'mail', 'compass', 'shield',
-  'megaphone', 'home', 'bell', 'users', 'lock',
+  'megaphone', 'home', 'stadium', 'bell', 'users', 'lock',
 ];
 
 /* ---- languages (press-conf official languages + app 2nd language) --------- */
