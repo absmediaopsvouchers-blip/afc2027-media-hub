@@ -9,6 +9,7 @@ uses. So these files are copies of the MEO originals, not re-implementations.
 | ------------------------ | --------------------------------------------------- |
 | `tribuneLayout.mjs`      | Desk Portal `src/lib/tribuneLayout.js`              |
 | `ticketReservations.mjs` | Desk Portal `src/lib/ticketReservations.js`         |
+| `mealWindows.mjs`        | Desk Portal `src/lib/mealWindows.js`               |
 | `ticketApproval.mjs`     | Central Dashboard `shared/ticketApproval.js`        |
 | `KAS.mjs`, `PAF.mjs`     | Desk Portal `src/lib/tribuneMaps/` (generated maps) |
 

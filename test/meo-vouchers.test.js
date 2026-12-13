@@ -111,3 +111,51 @@ test('ticket and parking summaries count live requests by status', () => {
   const p = summary.summarizeParking([{ status: 'Approved' }, { status: 'Collected' }, { status: 'Pending' }, { status: 'Rejected' }, { status: 'Cancelled' }]);
   assert.deepEqual(p, { available: true, requested: 4, approved: 2, collected: 1, pending: 1, declined: 1 });
 });
+
+// ---- Meal windows (2026-12-13) -------------------------------------------------
+
+const T = (s) => new Date(`${s}+03:00`).getTime();
+const MMC = { type: 'MMC', code: 'MMC', name: 'Main Media Centre' };
+const PAF = { type: 'Stadium', code: 'PAF', name: 'Prince Abdullah Al Faisal' };
+
+test('MMC windows: Lunch 12:00–15:00, Dinner 18:00–21:00 by default', async () => {
+  fresh();
+  assert.equal((await mv.mealWindow(MMC, 'Lunch', { now: T('2026-12-20T11:59') })).state, 'before');
+  assert.equal((await mv.mealWindow(MMC, 'Lunch', { now: T('2026-12-20T12:00') })).open, true);
+  assert.equal((await mv.mealWindow(MMC, 'Lunch', { now: T('2026-12-20T15:00') })).state, 'after');
+  assert.equal((await mv.mealWindow(MMC, 'Dinner', { now: T('2026-12-20T20:59') })).open, true);
+  const w = await mv.mealWindow(MMC, 'Dinner', { now: T('2026-12-20T13:00') });
+  assert.match(w.message, /18:00/);
+});
+
+test('stadium window: 3 h before kick-off to full time; no match = closed', async () => {
+  fresh({ 'ticketMatches/MX1': { date: '2026-12-20', kickoffTime: '20:00', venueCode: 'PAF' } });
+  assert.equal((await mv.mealWindow(PAF, 'Meal', { now: T('2026-12-20T16:59') })).state, 'before');
+  assert.equal((await mv.mealWindow(PAF, 'Meal', { now: T('2026-12-20T17:00') })).open, true);
+  assert.equal((await mv.mealWindow(PAF, 'Meal', { now: T('2026-12-20T21:59') })).open, true);
+  assert.equal((await mv.mealWindow(PAF, 'Meal', { now: T('2026-12-20T22:00') })).state, 'after');
+  assert.equal((await mv.mealWindow({ ...PAF, code: 'KAS' }, 'Meal', { now: T('2026-12-20T18:00') })).state, 'noMatch');
+});
+
+test('admin times override the defaults, and windows can be switched off', async () => {
+  fresh({ 'appSettings/theme': { mealWindows: { lunchFrom: '11:30', lunchTo: '14:00', stadiumBeforeH: 4 } },
+    'ticketMatches/MX1': { date: '2026-12-20', kickoffTime: '20:00', venueCode: 'PAF' } });
+  assert.equal((await mv.mealWindow(MMC, 'Lunch', { now: T('2026-12-20T11:30') })).open, true);
+  assert.equal((await mv.mealWindow(MMC, 'Lunch', { now: T('2026-12-20T14:30') })).open, false);
+  assert.equal((await mv.mealWindow(PAF, 'Meal', { now: T('2026-12-20T16:00') })).open, true);
+  fresh({ 'appSettings/theme': { mealWindows: { enabled: false } } });
+  assert.equal((await mv.mealWindow(MMC, 'Lunch', { now: T('2026-12-20T03:00') })).open, true);
+});
+
+test('a voucher from an earlier day is outside its window', async () => {
+  fresh();
+  const w = await mv.mealWindow(MMC, 'Lunch', { now: T('2026-12-21T13:00'), date: '2026-12-20' });
+  assert.equal(w.open, false);
+  assert.equal(w.state, 'after');
+});
+
+test('no MEO link: no windows', async () => {
+  meoDb.__setDbForTests(null);
+  mv.clearCache();
+  assert.equal((await mv.mealWindow(MMC, 'Lunch', { now: T('2026-12-20T03:00') })).open, true);
+});

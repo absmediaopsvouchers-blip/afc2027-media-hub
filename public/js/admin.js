@@ -841,6 +841,8 @@ async function doRedeem(rawId) {
     const v = e.data && e.data.voucher;
     if (e.code === 'ALREADY_REDEEMED') showRedeemResult('already', v, e.data && e.data.redeemedAt);
     else if (e.code === 'EXPIRED') showRedeemResult('expired', v);
+    else if (e.code === 'MEAL_WINDOW_CLOSED') showRedeemResult('expired', v, null, id, e.message);
+    else if (e.code === 'MEAL_WINDOW_NOT_OPEN') showRedeemResult('too-early', v, null, id, e.message);
     else if (e.code === 'WRONG_VENUE') showRedeemResult('wrong-venue', v, null, id, e.message, e.data && e.data.staffVenue);
     else showRedeemResult('invalid', null, null, id, e.message);
   }
@@ -881,7 +883,14 @@ function showRedeemResult(kind, v, redeemedAt, triedId, message, staffVenue) {
     el.innerHTML = `
       <div class="rr-banner">${ICONS.alert}<div class="rr-headline">EXPIRED VOUCHER</div></div>
       ${details}
-      <div class="rr-foot">This voucher was not used on its valid day.</div>
+      <div class="rr-foot">${esc(message || 'This voucher was not used on its valid day.')}</div>
+      <button class="btn btn-ghost btn-block" id="rr-next">${ICONS.scan}<span>Next voucher</span></button>`;
+  } else if (kind === 'too-early') {
+    el.className = 'card redeem-result-card state-warn';
+    el.innerHTML = `
+      <div class="rr-banner">${ICONS.clock}<div class="rr-headline">NOT YET — MEAL NOT SERVED</div></div>
+      ${details}
+      <div class="rr-foot">${esc(message || 'This meal is not being served yet.')}</div>
       <button class="btn btn-ghost btn-block" id="rr-next">${ICONS.scan}<span>Next voucher</span></button>`;
   } else if (kind === 'wrong-venue') {
     const voucherVenue = (v && v.locationName) || 'another venue';

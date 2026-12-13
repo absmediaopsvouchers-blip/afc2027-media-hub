@@ -496,6 +496,11 @@ function mealLocations() {
   return (state.locations || []).filter((l) => l.allowedMeals && l.allowedMeals.length);
 }
 
+/** The meal's serving window from /locations ({ open, state, label, message }), or null. */
+function mealWindow(loc, meal) {
+  return (loc && loc.mealWindows && loc.mealWindows[meal]) || null;
+}
+
 function mealExhausted(loc, meal) {
   const q = loc && loc.quotas && loc.quotas[meal];
   return !!(q && !q.unlimited && q.exhausted);
@@ -562,7 +567,10 @@ function paintMeals() {
   host.innerHTML = meals.map((m) => {
     const q = loc.quotas && loc.quotas[m];
     const out = mealExhausted(loc, m);
-    const sub = out ? 'All taken today' : q && !q.unlimited ? `${q.remaining} left today` : (MEAL_META[m] ? MEAL_META[m].sub : '');
+    const w = mealWindow(loc, m);
+    const sub = out ? 'All taken today'
+      : w && w.label ? w.label
+        : q && !q.unlimited ? `${q.remaining} left today` : (MEAL_META[m] ? MEAL_META[m].sub : '');
     return `<button type="button" role="radio" aria-checked="${m === f.meal}" data-meal="${esc(m)}" ${out ? 'disabled' : ''}
       class="${m === f.meal ? 'on' : ''}"><strong>${esc(mealName(m))}</strong><small>${esc(sub)}</small></button>`;
   }).join('');
@@ -571,6 +579,10 @@ function paintMeals() {
   let msg = '';
   if (loc && loc.type === 'Stadium' && loc.operatingToday === false) msg = 'This stadium has no match today, so its Media Café is closed.';
   else if (!f.meal) msg = 'All vouchers for this venue are taken today. Try another venue or ask at the Media Desk.';
+  else {
+    const w = mealWindow(loc, f.meal);
+    if (w && w.open === false) msg = w.message || 'This meal is not being served right now.';
+  }
   alert.innerHTML = msg ? `<div class="alert alert-warn">${ICONS.info}<div>${esc(msg)}</div></div>` : '';
   go.disabled = !!msg;
 }
@@ -597,7 +609,7 @@ async function submitMealVoucher() {
       renderHubMeals();
       return;
     }
-    if (e && (e.code === 'QUOTA_EXHAUSTED' || e.code === 'STADIUM_CLOSED')) {
+    if (e && (e.code === 'QUOTA_EXHAUSTED' || e.code === 'STADIUM_CLOSED' || e.code === 'MEAL_WINDOW_CLOSED')) {
       // The venue's state changed under us: refresh it and repaint the form.
       try { state.locations = (await API.get('/locations')).filter((l) => l.active !== false); } catch (x) { /* keep */ }
       renderHubMeals();

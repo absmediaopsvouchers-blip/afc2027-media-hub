@@ -43,7 +43,7 @@ async function readTheme() {
 }
 
 /** Drop the cached settings (tests, and right after an admin change). */
-function clearCache() { cache = { at: 0, data: null }; }
+function clearCache() { cache = { at: 0, data: null }; matchCache.clear(); }
 
 // Mirrors isModuleEnabled() in the portal's src/lib/roles.js for the three
 // flags involved: a missing flag is on, and a sub-switch is off while Meal
@@ -109,6 +109,53 @@ async function paperVoucherFor(acr, date, meal) {
   return log.find((e) => e && e.date === date && e.meal === meal) || null;
 }
 
+// ---- Meal windows ------------------------------------------------------------
+//
+// Since 2026-12-13 a meal can only be generated (QR here), handed over (paper
+// at the MEO desks) or redeemed (the caterer's scan) inside its window: MMC
+// Lunch 12:00–15:00 and Dinner 18:00–21:00, a stadium café from 3 h before
+// kick-off to 2 h after it (about full time). The rules live in the MEO Desk
+// Portal's src/lib/mealWindows.js, mirrored to meo-seatmaps/mealWindows.mjs;
+// the times are edited in MEO Admin › Service Modules › Meal Vouchers.
+// Without the MEO link (local setups) there are no windows, as before.
+
+let W = null;
+async function windowsLib() {
+  if (!W) W = await import('./meo-seatmaps/mealWindows.mjs');
+  return W;
+}
+
+// One read of a day's matches per half minute, shared by every voucher call.
+const matchCache = new Map();
+async function matchesOn(date) {
+  const hit = matchCache.get(date);
+  if (hit && Date.now() - hit.at < SETTINGS_TTL_MS) return hit.data;
+  const snap = await db().collection('ticketMatches').where('date', '==', date).get();
+  const data = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  matchCache.set(date, { at: Date.now(), data });
+  return data;
+}
+
+/**
+ * Whether a meal at a Hub location is inside its window now.
+ * @param {object} location  Hub location ({ type: 'MMC'|'Stadium', code, name })
+ * @param {string} meal      'Lunch' | 'Dinner' | 'Meal'
+ * @param {object} [opts]    { now (ms), date (the voucher's day) }
+ * @returns {Promise<{open: boolean, state: string, label: string, message: string}>}
+ *   Throws when MEO cannot be read, so a caller can refuse rather than guess.
+ */
+async function mealWindow(location, meal, opts = {}) {
+  const now = opts.now == null ? Date.now() : opts.now;
+  if (!connected()) return { open: true, state: 'off', label: '', message: '' };
+  const lib = await windowsLib();
+  const cfg = lib.mealWindowConfig(await readTheme());
+  const kind = location && location.type === 'Stadium' ? 'stadium' : 'mmc';
+  const date = opts.date || lib.riyadhDate(now);
+  const matches = kind === 'stadium' && cfg.enabled ? await matchesOn(date) : [];
+  const st = lib.mealWindowState({ cfg, kind, meal, venueCode: location && location.code, matches, now, date });
+  return { open: st.open, state: st.state, label: st.label, message: lib.mealWindowMessage(meal, st) };
+}
+
 /** Add an issued QR voucher to the client's MEO profile. Best-effort. */
 async function recordIssued(voucher, location) {
   if (!connected()) return false;
@@ -165,4 +212,4 @@ async function recordRedeemed(voucher) {
   }
 }
 
-module.exports = { channels, paperVoucherFor, recordIssued, recordRedeemed, meoVenueFor, clearCache };
+module.exports = { channels, mealWindow, paperVoucherFor, recordIssued, recordRedeemed, meoVenueFor, clearCache };

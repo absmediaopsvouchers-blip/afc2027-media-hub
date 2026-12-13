@@ -523,6 +523,22 @@ function effectiveStatus(v, today) {
   return v.status;
 }
 
+/**
+ * effectiveStatus, plus the meal window: a Pending voucher whose meal window
+ * has closed reads Expired, since the caterer will no longer scan it. An
+ * unreadable MEO keeps the plain day-based status.
+ */
+async function windowStatus(v, today) {
+  const status = effectiveStatus(v, today);
+  if (status !== STATUS.PENDING) return status;
+  try {
+    const loc = (await store.getLocation(v.locationId)) || { type: v.locationType, name: v.locationName };
+    const win = await meoVouchers.mealWindow(loc, v.mealType, { date: v.date });
+    if (!win.open && win.state === 'after') return STATUS.EXPIRED;
+  } catch (e) { /* keep the day-based status */ }
+  return status;
+}
+
 /** Generate a QR data-URL encoding the voucher id (server-side, offline-friendly). */
 async function voucherQr(id) {
   try {
@@ -806,12 +822,19 @@ router.get('/locations', wrap(async (req, res) => {
         exhausted: remaining <= 0,
       };
     }
+    // Per-meal time window (MEO Admin › Service Modules › Meal Vouchers).
+    // Unreadable MEO leaves it out; issuing still checks it.
+    const mealWindows = {};
+    for (const meal of meals) {
+      try { mealWindows[meal] = await meoVouchers.mealWindow(l, meal); } catch (e) { /* omitted */ }
+    }
     return {
       ...l,
       allowedMeals: meals,
       operatingToday: isOperatingToday,
       closedReason,
       quotas: quotaSnap,
+      mealWindows,
     };
   }));
   res.json(enriched);
@@ -1030,6 +1053,19 @@ async function issueVoucher(req, res) {
     return res.status(400).json({ error: `Please choose a valid meal type for ${location.name}.` });
   }
 
+  // --- Meal window: vouchers are made only while the meal is served (MMC
+  // Lunch 12:00–15:00, Dinner 18:00–21:00; a stadium from 3 h before kick-off
+  // to full time), never in advance. ---
+  let win;
+  try {
+    win = await meoVouchers.mealWindow(location, mealType);
+  } catch (err) {
+    return res.status(503).json({ code: 'MEO_UNAVAILABLE', error: 'Could not check the meal times right now. Please try again.' });
+  }
+  if (!win.open) {
+    return res.status(409).json({ code: 'MEAL_WINDOW_CLOSED', error: win.message, window: win });
+  }
+
   // The local users table still backs the voucher audit trail; the Hub login
   // creates the row, this covers a profile an admin set up by hand.
   if (email && !(await store.getUserByEmail(email))) {
@@ -1160,7 +1196,7 @@ async function listMyVouchers(req, res) {
   for (const v of [...byEmail, ...byAcr]) seen.set(v.id, v);
   const list = [...seen.values()].sort((a, b) => String(a.issuedAt).localeCompare(String(b.issuedAt)));
   const vouchers = await Promise.all(
-    list.map(async (v) => ({ ...v, status: effectiveStatus(v, today), qr: await voucherQr(v.id) }))
+    list.map(async (v) => ({ ...v, status: await windowStatus(v, today), qr: await voucherQr(v.id) }))
   );
   const channels = await meoVouchers.channels();
   res.json({ date: today, vouchers, qrEnabled: channels.qr, qrOffMessage: channels.qr ? '' : QR_VOUCHERS_OFF_MESSAGE });
@@ -1174,7 +1210,7 @@ router.get('/vouchers/:id', wrap(async (req, res) => {
   const today = todayInTz();
   res.json({
     id: v.id,
-    status: effectiveStatus(v, today),
+    status: await windowStatus(v, today),
     mealType: v.mealType,
     locationName: v.locationName,
     locationType: v.locationType,
@@ -2278,6 +2314,26 @@ router.post('/admin/redeem', redeemLimiter, requireRedeemer, wrap(async (req, re
       error: 'This voucher has already been redeemed.',
       voucher: v,
       redeemedAt: v.redeemedAt,
+    });
+  }
+
+  // Meal window: a voucher is eaten while its meal is served, on its day.
+  let win;
+  try {
+    const location = (await store.getLocation(v.locationId)) || { type: v.locationType, name: v.locationName };
+    win = await meoVouchers.mealWindow(location, v.mealType, { date: v.date });
+  } catch (err) {
+    return res.status(503).json({ code: 'MEO_UNAVAILABLE', error: 'Could not check the meal times right now. Please try again.' });
+  }
+  if (!win.open) {
+    const early = win.state === 'before';
+    return res.status(409).json({
+      code: early ? 'MEAL_WINDOW_NOT_OPEN' : 'MEAL_WINDOW_CLOSED',
+      error: early
+        ? `Too early: this ${v.mealType === 'Meal' ? 'Media Café meal' : v.mealType} voucher is valid ${win.label}.`
+        : `Expired: this ${v.mealType === 'Meal' ? 'Media Café meal' : v.mealType} voucher was valid ${win.label || 'during the meal window'}.`,
+      voucher: v,
+      window: win,
     });
   }
 
