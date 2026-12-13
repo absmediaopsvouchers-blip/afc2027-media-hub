@@ -159,3 +159,12 @@ test('no MEO link: no windows', async () => {
   mv.clearCache();
   assert.equal((await mv.mealWindow(MMC, 'Lunch', { now: T('2026-12-20T03:00') })).open, true);
 });
+
+test('a match can open its stadium café earlier than the rule (KO−4)', async () => {
+  fresh({ 'appSettings/theme': { mealWindows: { matchBeforeH: { MX1: 4 } } },
+    'ticketMatches/MX1': { date: '2026-12-20', kickoffTime: '20:00', venueCode: 'PAF' },
+    'ticketMatches/MX2': { date: '2026-12-20', kickoffTime: '20:00', venueCode: 'KAS' } });
+  assert.equal((await mv.mealWindow(PAF, 'Meal', { now: T('2026-12-20T16:00') })).open, true);
+  assert.equal((await mv.mealWindow(PAF, 'Meal', { now: T('2026-12-20T15:59') })).open, false);
+  assert.equal((await mv.mealWindow({ ...PAF, code: 'KAS' }, 'Meal', { now: T('2026-12-20T16:00') })).open, false);
+});

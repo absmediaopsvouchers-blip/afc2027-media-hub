@@ -12,6 +12,8 @@
 //   • Stadium Media Cafés — around the match at that stadium that day: from
 //     `stadiumBeforeH` (3) hours before kick-off until `stadiumAfterH` (2)
 //     hours after it, i.e. about full time. No match there today = no meals.
+//     A match can open earlier or later than the rule: `matchBeforeH` maps a
+//     match id to its own hours before kick-off (e.g. { M12: 4 }).
 //
 // Times are Riyadh time (UTC+3, no daylight saving). Windows are half-open:
 // [opensAt, closesAt). An MEO admin edits them under Service Modules › Meal
@@ -27,6 +29,7 @@ export const MEAL_WINDOW_DEFAULTS = Object.freeze({
   dinnerTo: '21:00',
   stadiumBeforeH: 3,
   stadiumAfterH: 2,
+  matchBeforeH: Object.freeze({}),
 })
 
 const HHMM = /^([01]?\d|2[0-3]):([0-5]\d)$/
@@ -43,6 +46,22 @@ function validHours(v, fallback) {
   return Number.isFinite(n) && n >= 0 && n <= 12 ? n : fallback
 }
 
+function validMatchHours(raw) {
+  const out = {}
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out
+  for (const [id, v] of Object.entries(raw)) {
+    const h = validHours(v, NaN)
+    if (/^[A-Za-z0-9_-]{1,40}$/.test(id) && Number.isFinite(h)) out[id] = h
+  }
+  return out
+}
+
+/** Hours before kick-off a stadium café opens for this match. */
+export function matchOpensBeforeH(cfg, matchId) {
+  const own = cfg && cfg.matchBeforeH && cfg.matchBeforeH[matchId]
+  return Number.isFinite(own) ? own : cfg.stadiumBeforeH
+}
+
 /** The effective window settings, defaults filled in, bad values replaced. */
 export function mealWindowConfig(settings) {
   const raw = (settings && settings.mealWindows) || {}
@@ -55,6 +74,7 @@ export function mealWindowConfig(settings) {
     dinnerTo: validTime(raw.dinnerTo, d.dinnerTo),
     stadiumBeforeH: validHours(raw.stadiumBeforeH, d.stadiumBeforeH),
     stadiumAfterH: validHours(raw.stadiumAfterH, d.stadiumAfterH),
+    matchBeforeH: validMatchHours(raw.matchBeforeH),
   }
 }
 
@@ -103,7 +123,7 @@ export function stadiumMealWindows(cfg, matches, venueCode, date) {
     .map(({ match, ko }) => ({
       matchId: match.id || '',
       kickoffAt: ko,
-      opensAt: ko - cfg.stadiumBeforeH * 3600 * 1000,
+      opensAt: ko - matchOpensBeforeH(cfg, match.id) * 3600 * 1000,
       closesAt: ko + cfg.stadiumAfterH * 3600 * 1000,
     }))
 }
