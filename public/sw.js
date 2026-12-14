@@ -11,7 +11,7 @@
        the daily voucher limits must be enforced server-side).
    ========================================================================== */
 
-const CACHE = 'media-hub-v61';
+const CACHE = 'media-hub-v62';
 
 // SVG country flags for the press-conference language chips (bundled locally so
 // they render on every OS — Windows has no Unicode flag glyphs — and offline).
@@ -124,10 +124,10 @@ self.addEventListener('push', (event) => {
     icon: payload.icon || '/icons/notification-icon-256.png',
     badge: payload.badge || '/icons/notification-badge-96.png',
     data: payload.data || {},
-    // One notification per article, and one per tracked departure: a second
-    // push about the same thing replaces the first rather than stacking on a
-    // lock screen the journalist is trying to read.
-    tag: (payload.data && (payload.data.article_id || payload.data.departure_id)) || undefined,
+    // One notification per article, one per tracked departure and one per
+    // match ticket: a second push about the same thing replaces the first
+    // rather than stacking on a lock screen the journalist is trying to read.
+    tag: (payload.data && (payload.data.tag || payload.data.article_id || payload.data.departure_id)) || undefined,
   };
 
   event.waitUntil(self.registration.showNotification(title, options));

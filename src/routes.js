@@ -76,6 +76,7 @@ const meoVapps = require('./meo-vapps');
 const meoVouchers = require('./meo-vouchers');
 const meoSummary = require('./meo-summary');
 const meoDb = require('./meo-db');
+const ticketAlerts = require('./ticket-alerts');
 const clientPassword = require('./client-password');
 const {
   allowedMeals,
@@ -458,6 +459,13 @@ function sanitizeTheme(body) {
       if (Object.keys(entry).length) { out[key] = entry; keyCount++; }
     }
     t.uiStrings = out;
+  }
+  // Match-ticket push alerts (src/ticket-alerts.js): on/off, which alerts,
+  // and the gap between the P1, P2, P3 and P4 waves.
+  if (body.ticketAlerts !== undefined) {
+    const a = ticketAlerts.sanitizeAlertSettings(body.ticketAlerts);
+    if (!a.ok) return { ok: false, error: a.error };
+    t.ticketAlerts = a.value;
   }
   if (body.font !== undefined) t.font = THEME_FONTS.includes(String(body.font)) ? String(body.font) : 'IBM Plex Sans';
   // logo    = header brand-mark shown in the app bar
@@ -1308,7 +1316,13 @@ router.post('/push/unsubscribe', pushLimiter, wrap(async (req, res) => {
 // Admin diagnostic: how many subscribers exist, and can we deliver to them?
 router.get('/admin/push/status', requireAdmin, wrap(async (req, res) => {
   const subs = await store.listPushSubscriptions();
-  res.json({ configured: push.configured, subscriberCount: subs.length });
+  res.json({
+    configured: push.configured,
+    subscriberCount: subs.length,
+    // Devices tied to a My Hub client for match-ticket alerts, and how many clients.
+    ticketAlertDevices: subs.filter((s) => s.accreditationNumber).length,
+    ticketAlertClients: new Set(subs.map((s) => s.accreditationNumber).filter(Boolean)).size,
+  });
 }));
 
 router.post('/admin/push/test', requireAdmin, wrap(async (req, res) => {
@@ -1596,6 +1610,50 @@ function ticketRoute(fn) {
 
 router.get('/me/tickets', requireClient, ticketRoute(async (req, res) => {
   res.json(await meoTickets.listForClient(req.client));
+}));
+
+// ---- match-ticket alerts (push, P1 → P4) -------------------------------------
+// A client ties this browser's push subscription to their accreditation, so
+// the alerts about their own requests (src/ticket-alerts.js) reach it. The
+// subscription is the same one News and shuttle alerts use.
+
+/** Whether alerts can be switched on here, and whether this browser has them. */
+router.post('/me/ticket-alerts/status', requireClient, wrap(async (req, res) => {
+  const cfg = ticketAlerts.alertSettings(await store.getSettings());
+  const endpoint = String((req.body && req.body.endpoint) || '');
+  const sub = endpoint ? await store.getPushSubscription(endpoint) : null;
+  res.json({
+    available: push.configured && cfg.enabled && (cfg.opening || cfg.decisions),
+    opening: cfg.opening,
+    decisions: cfg.decisions,
+    on: !!(sub && sub.accreditationNumber === req.client.accreditationNumber),
+  });
+}));
+
+router.post('/me/ticket-alerts', requireClient, clientWriteLimiter, wrap(async (req, res) => {
+  const body = req.body || {};
+  const acr = req.client.accreditationNumber;
+  if (body.on) {
+    if (!push.configured) return res.status(503).json({ error: 'Push notifications are not configured.' });
+    const cfg = ticketAlerts.alertSettings(await store.getSettings());
+    if (!cfg.enabled) return res.status(409).json({ error: 'Match ticket alerts are switched off by the Media Hub team.' });
+    const sub = body.subscription;
+    if (!isPushSubscription(sub)) return res.status(400).json({ error: 'Invalid push subscription.' });
+    await store.savePushSubscription({
+      endpoint: sub.endpoint,
+      keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth },
+      createdAt: new Date().toISOString(),
+    });
+    await store.linkPushSubscription(sub.endpoint, acr);
+    return res.json({ ok: true, on: true });
+  }
+  const endpoint = String(body.endpoint || '');
+  if (!endpoint) return res.status(400).json({ error: 'endpoint is required.' });
+  // Only untie a browser that is tied to this client: another client signed in
+  // on the same device later keeps theirs.
+  const existing = await store.getPushSubscription(endpoint);
+  if (existing && existing.accreditationNumber === acr) await store.linkPushSubscription(endpoint, null);
+  res.json({ ok: true, on: false });
 }));
 
 router.get('/me/tickets/:matchId/seats', requireClient, ticketRoute(async (req, res) => {

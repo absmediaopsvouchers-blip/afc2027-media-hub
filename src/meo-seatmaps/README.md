@@ -11,6 +11,7 @@ uses. So these files are copies of the MEO originals, not re-implementations.
 | `ticketReservations.mjs` | Desk Portal `src/lib/ticketReservations.js`         |
 | `mealWindows.mjs`        | Desk Portal `src/lib/mealWindows.js`               |
 | `ticketApproval.mjs`     | Central Dashboard `shared/ticketApproval.js`        |
+| `mediaPriority.mjs`      | Desk Portal `src/lib/mediaPriority.js` (P1–P4 tiers, used by `src/ticket-alerts.js`; `test/ticket-alerts.test.js` checks it is an exact copy) |
 | `KAS.mjs`, `PAF.mjs`     | Desk Portal `src/lib/tribuneMaps/` (generated maps) |
 
 ## Rules

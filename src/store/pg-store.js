@@ -536,6 +536,18 @@ async function migrateHubFeatures() {
     ALTER TABLE transport ADD COLUMN IF NOT EXISTS status      TEXT NOT NULL DEFAULT 'ON_TIME';
     ALTER TABLE transport ADD COLUMN IF NOT EXISTS status_note TEXT NOT NULL DEFAULT '';
     ALTER TABLE transport ADD COLUMN IF NOT EXISTS departures_json TEXT NOT NULL DEFAULT '[]';
+
+    ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS accreditation_number TEXT;
+    CREATE INDEX IF NOT EXISTS idx_push_subs_acr ON push_subscriptions (accreditation_number);
+
+    CREATE TABLE IF NOT EXISTS ticket_alert_log (
+      key                  TEXT PRIMARY KEY,
+      kind                 TEXT NOT NULL DEFAULT '',
+      match_id             TEXT NOT NULL DEFAULT '',
+      accreditation_number TEXT NOT NULL DEFAULT '',
+      tier                 INTEGER,
+      sent_at              TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
   `);
 }
 
@@ -1124,7 +1136,37 @@ async function saveSettings(obj) {
 // ---- push subscriptions (Web Push) -------------------------------------------
 
 function toPushSub(r) {
-  return { endpoint: r.endpoint, keys: { p256dh: r.p256dh, auth: r.auth }, createdAt: iso(r.created_at) };
+  return {
+    endpoint: r.endpoint,
+    keys: { p256dh: r.p256dh, auth: r.auth },
+    accreditationNumber: r.accreditation_number || null,
+    createdAt: iso(r.created_at),
+  };
+}
+
+async function getPushSubscription(endpoint) {
+  const { rows } = await q('SELECT * FROM push_subscriptions WHERE endpoint = $1', [endpoint]);
+  return rows[0] ? toPushSub(rows[0]) : null;
+}
+
+/** Tie a browser's subscription to a My Hub client, or untie it (null). */
+async function linkPushSubscription(endpoint, accreditationNumber) {
+  const { rowCount } = await q(
+    'UPDATE push_subscriptions SET accreditation_number = $2 WHERE endpoint = $1',
+    [endpoint, accreditationNumber || null]
+  );
+  return rowCount > 0;
+}
+
+/** Insert-if-absent: true only for the call that recorded this alert. */
+async function claimTicketAlert(key, entry) {
+  const e = entry || {};
+  const { rowCount } = await q(
+    `INSERT INTO ticket_alert_log (key, kind, match_id, accreditation_number, tier)
+     VALUES ($1,$2,$3,$4,$5) ON CONFLICT (key) DO NOTHING`,
+    [key, e.kind || '', e.matchId || '', e.acr || '', e.tier == null ? null : Number(e.tier)]
+  );
+  return rowCount > 0;
 }
 
 async function listPushSubscriptions() {
@@ -2696,6 +2738,9 @@ module.exports = {
   listPushSubscriptions,
   savePushSubscription,
   deletePushSubscription,
+  getPushSubscription,
+  linkPushSubscription,
+  claimTicketAlert,
   addVoucherLog,
   listVoucherLogsByAccreditation,
   findActiveVouchersByAccreditation,

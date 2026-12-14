@@ -424,3 +424,20 @@ ALTER TABLE transport ADD COLUMN IF NOT EXISTS status                 TEXT NOT N
 ALTER TABLE transport ADD COLUMN IF NOT EXISTS status_note            TEXT NOT NULL DEFAULT '';
 -- JSON array of { departureId, time:'HH:mm', platformOrBay?, statusOverride?, delayMinutes? }
 ALTER TABLE transport ADD COLUMN IF NOT EXISTS departures_json        TEXT NOT NULL DEFAULT '[]';
+
+-- ---- Match-ticket alerts (P1→P4 push) ---------------------------------------
+-- A browser subscription may belong to a signed-in My Hub client, so alerts
+-- about that client's match tickets reach only their own devices.
+ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS accreditation_number TEXT;
+CREATE INDEX IF NOT EXISTS idx_push_subs_acr ON push_subscriptions (accreditation_number);
+
+-- One row per alert sent ('open:M15:PRE-0412', 'decision:M15:PRE-0412:Approved'),
+-- so the sweep sends each at most once.
+CREATE TABLE IF NOT EXISTS ticket_alert_log (
+  key                  TEXT PRIMARY KEY,
+  kind                 TEXT NOT NULL DEFAULT '',
+  match_id             TEXT NOT NULL DEFAULT '',
+  accreditation_number TEXT NOT NULL DEFAULT '',
+  tier                 INTEGER,
+  sent_at              TIMESTAMPTZ NOT NULL DEFAULT now()
+);

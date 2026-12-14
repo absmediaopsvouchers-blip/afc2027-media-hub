@@ -23,6 +23,7 @@ const store = require('./src/store');
 const { router, ADMIN_KEY, VOLUNTEER_KEY, EDITOR_KEY, BROADCAST_KEY } = require('./src/routes');
 const { eventTimezone, todayInTz } = require('./src/time');
 const { sweepShuttleDepartures } = require('./src/shuttle');
+const { sweepTicketAlerts } = require('./src/ticket-alerts');
 
 const PORT = process.env.PORT || 3000;
 const HOST = '0.0.0.0';
@@ -181,6 +182,14 @@ async function main() {
   // the reason the process stays alive, or a test run and a clean shutdown
   // would both hang on it.
   if (shuttleSweep.unref) shuttleSweep.unref();
+
+  // Match-ticket alerts to My Hub clients, P1 → P4 (src/ticket-alerts.js). The
+  // waves are minutes apart, so every two minutes is close enough and keeps the
+  // MEO Firestore reads down.
+  const ticketAlertSweep = setInterval(() => {
+    sweepTicketAlerts().catch((e) => console.error('[ticket-alerts]', e.message));
+  }, 2 * 60 * 1000);
+  if (ticketAlertSweep.unref) ticketAlertSweep.unref();
 
   app.listen(PORT, HOST, () => printBanner(PORT));
 }

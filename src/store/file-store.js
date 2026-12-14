@@ -753,6 +753,38 @@ async function savePushSubscription(sub) {
   return sub;
 }
 
+async function getPushSubscription(endpoint) {
+  const row = (data.pushSubscriptions || []).find((s) => s.endpoint === endpoint);
+  return row ? { ...row } : null;
+}
+
+/**
+ * Tie a browser's subscription to a signed-in My Hub client (or untie it with
+ * null), for the match-ticket alerts addressed to that client. One browser has
+ * one client: the latest to switch alerts on.
+ * @returns {Promise<boolean>} false when the browser has no subscription here
+ */
+async function linkPushSubscription(endpoint, accreditationNumber) {
+  const row = (data.pushSubscriptions || []).find((s) => s.endpoint === endpoint);
+  if (!row) return false;
+  row.accreditationNumber = accreditationNumber || null;
+  persist();
+  return true;
+}
+
+/**
+ * Record that one match-ticket alert has gone out. Insert-if-absent, so each
+ * alert (key) is sent at most once, however often the sweep runs.
+ * @returns {Promise<boolean>} true when this call recorded it (send it now)
+ */
+async function claimTicketAlert(key, entry) {
+  const log = coll('ticketAlertLog');
+  if (log.some((r) => r.key === key)) return false;
+  log.push({ ...(entry || {}), key, sentAt: new Date().toISOString() });
+  persist();
+  return true;
+}
+
 async function deletePushSubscription(endpoint) {
   const before = (data.pushSubscriptions || []).length;
   data.pushSubscriptions = (data.pushSubscriptions || []).filter((s) => s.endpoint !== endpoint);
@@ -1733,6 +1765,9 @@ module.exports = {
   listPushSubscriptions,
   savePushSubscription,
   deletePushSubscription,
+  getPushSubscription,
+  linkPushSubscription,
+  claimTicketAlert,
   addVoucherLog,
   listVoucherLogsByAccreditation,
   findActiveVouchersByAccreditation,

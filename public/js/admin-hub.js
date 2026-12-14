@@ -336,6 +336,92 @@ async function saveRequestMessages() {
 }
 
 /* =============================================================================
+   TICKET ALERTS
+   -----------------------------------------------------------------------------
+   Push notifications about match tickets, to My Hub clients who switched them
+   on in My Hub › Tickets (src/ticket-alerts.js). They go out in the MEO
+   priority order: P1 (the two competing MAs) first, then P2, P3 and P4, each
+   tier one gap after the one before. Stored as THEME.ticketAlerts.
+   ========================================================================== */
+
+async function renderTicketAlertsMgr() {
+  const panel = document.getElementById('panel');
+  panel.innerHTML = loadingHtml();
+  let pushStatus = null;
+  try {
+    adminState.theme = await API.get('/theme');
+    pushStatus = await API.get('/admin/push/status', true).catch(() => null);
+  } catch (e) { panel.innerHTML = errorHtml(e.message); return; }
+  const a = adminState.theme.ticketAlerts || {};
+  const on = (v) => (v === false ? '' : 'checked');
+  const wave = Number.isFinite(Number(a.waveMinutes)) && a.waveMinutes !== undefined ? Number(a.waveMinutes) : 30;
+  const configured = !pushStatus || pushStatus.configured;
+
+  panel.innerHTML = `
+    <div class="admin-head"><h2>Ticket alerts</h2></div>
+    <p class="mgr-note">${ICONS.info}<span>Push notifications about match tickets, for clients who switch on
+      “Match ticket alerts” in My Hub › Tickets. They go out in priority order: <strong>P1</strong> (the two
+      competing MAs) first, then <strong>P2</strong> (host and the rest of the group, or the next opponent),
+      <strong>P3</strong> (other tournament MAs) and <strong>P4</strong> (everyone else). Tiers come from each
+      agency’s Country / MA in the MEO Desk Portal.</span></p>
+    ${configured ? '' : `<p class="mgr-note">${ICONS.info}<span><strong>Push is not configured on this server</strong>
+      (VAPID keys), so no alert can be sent until it is.</span></p>`}
+    <div class="editor">
+      <label class="switch"><input type="checkbox" id="ta-enabled" ${on(a.enabled)}><span>Send match ticket alerts</span></label>
+      <label class="switch"><input type="checkbox" id="ta-opening" ${on(a.opening)}><span>Requests are open
+        <span class="hint">— when a match’s request window opens (48 h before kick-off), to clients who can request it and have not yet</span></span></label>
+      <label class="switch"><input type="checkbox" id="ta-decisions" ${on(a.decisions)}><span>Request decided
+        <span class="hint">— when AFC approves (with the seat) or declines the client’s request</span></span></label>
+      <div class="field"><label for="ta-wave">Gap between tiers (minutes)</label>
+        <input class="input" id="ta-wave" type="number" min="0" max="240" step="5" value="${esc(String(wave))}" style="max-width:9rem">
+        <p class="hint" id="ta-example"></p></div>
+      <div class="editor-actions">
+        <button class="btn btn-primary" id="ta-save">${ICONS.check}<span>Save alert settings</span></button>
+      </div>
+    </div>
+    ${pushStatus ? `<p class="faint">${pushStatus.ticketAlertClients || 0} client(s) have alerts on, on
+      ${pushStatus.ticketAlertDevices || 0} device(s).</p>` : ''}`;
+
+  const example = () => {
+    const g = Math.max(0, Math.round(Number(document.getElementById('ta-wave').value) || 0));
+    document.getElementById('ta-example').textContent = g === 0
+      ? 'All tiers at once, P1 first.'
+      : `P1 at once, P2 after ${g} min, P3 after ${2 * g} min, P4 after ${3 * g} min.`;
+  };
+  document.getElementById('ta-wave').addEventListener('input', example);
+  example();
+  document.getElementById('ta-save').addEventListener('click', saveTicketAlerts);
+}
+
+async function saveTicketAlerts() {
+  const btn = document.getElementById('ta-save');
+  const wave = Number(document.getElementById('ta-wave').value);
+  if (!Number.isFinite(wave) || wave < 0 || wave > 240) {
+    toast('The gap between tiers must be 0 to 240 minutes.', 'error');
+    return;
+  }
+  btn.disabled = true;
+  try {
+    const saved = await API.put('/theme', {
+      ticketAlerts: {
+        enabled: document.getElementById('ta-enabled').checked,
+        opening: document.getElementById('ta-opening').checked,
+        decisions: document.getElementById('ta-decisions').checked,
+        waveMinutes: Math.round(wave),
+      },
+    }, true);
+    adminState.theme = saved;
+    THEME = saved;
+    try { localStorage.setItem(THEME_CACHE_KEY, JSON.stringify(saved)); } catch (e) { /* ignore */ }
+    toast('Alert settings saved.', 'success');
+  } catch (e) {
+    handleAdminErr(e);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/* =============================================================================
    TRAINING SCHEDULE
    ========================================================================== */
 

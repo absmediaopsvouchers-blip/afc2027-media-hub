@@ -119,6 +119,10 @@ function getSeedData() {
     // Web Push subscriptions (endpoint + keys) registered by client-app browsers.
     pushSubscriptions: [],
 
+    // Match-ticket alerts already sent ({ key, kind, matchId, acr, tier, sentAt }),
+    // so the P1→P4 sweep never sends the same one twice.
+    ticketAlertLog: [],
+
     // Transactional audit trail of voucher generation/redemption, keyed on the
     // client's accreditation number (see the VoucherLogs feature).
     voucherLogs: [],

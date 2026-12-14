@@ -74,6 +74,7 @@ async function init() {
   const PushSubscription = model('PushSubscription', new Schema({
     endpoint: { type: String, unique: true },
     keys: { p256dh: String, auth: String },
+    accreditationNumber: { type: String, default: null, index: true },
     createdAt: String,
   }, opts));
   const voucherLogSchema = new Schema({
@@ -342,8 +343,17 @@ async function init() {
   );
   departureSubSchema.index({ routeId: 1, date: 1 });
   const DepartureSubscription = model('DepartureSubscription', departureSubSchema);
+  // One row per match-ticket alert sent; the unique key makes the claim atomic.
+  const TicketAlert = model('TicketAlert', new Schema({
+    key: { type: String, unique: true },
+    kind: String,
+    matchId: String,
+    acr: String,
+    tier: Number,
+    sentAt: String,
+  }, opts));
 
-  models = { Meta, Location, User, Voucher, News, Press, Transport, Category, Team, Room, Settings, Tab, Audit, PushSubscription, VoucherLog, StaffAccount, StaffSession, VenueQuota, Matchday, NewsAttachment, ClientProfile, ClientSession, ClientCredential, ProfileCorrection, Match, SeatingInventory, SeatingBooking, VappQuota, VappRequest, TrainingSession, DepartureSubscription };
+  models = { Meta, Location, User, Voucher, News, Press, Transport, Category, Team, Room, Settings, Tab, Audit, PushSubscription, VoucherLog, StaffAccount, StaffSession, VenueQuota, Matchday, NewsAttachment, ClientProfile, ClientSession, ClientCredential, ProfileCorrection, Match, SeatingInventory, SeatingBooking, VappQuota, VappRequest, TrainingSession, DepartureSubscription, TicketAlert };
 
   // Ensure indexes (incl. the unique voucher constraint) are built.
   await Promise.all(Object.values(models).map((m) => m.init()));
@@ -704,6 +714,34 @@ async function listPushSubscriptions() {
 async function savePushSubscription(sub) {
   await models.PushSubscription.updateOne({ endpoint: sub.endpoint }, { $set: sub }, { upsert: true });
   return sub;
+}
+
+async function getPushSubscription(endpoint) {
+  return strip(await models.PushSubscription.findOne({ endpoint }).lean());
+}
+
+/** Tie a browser's subscription to a My Hub client, or untie it (null). */
+async function linkPushSubscription(endpoint, accreditationNumber) {
+  const r = await models.PushSubscription.updateOne(
+    { endpoint },
+    { $set: { accreditationNumber: accreditationNumber || null } }
+  );
+  return r.matchedCount > 0;
+}
+
+/** Insert-if-absent: true only for the call that recorded this alert. */
+async function claimTicketAlert(key, entry) {
+  const e = entry || {};
+  try {
+    await models.TicketAlert.create({
+      key, kind: e.kind || '', matchId: e.matchId || '', acr: e.acr || '',
+      tier: e.tier == null ? null : Number(e.tier), sentAt: new Date().toISOString(),
+    });
+    return true;
+  } catch (err) {
+    if (err && err.code === 11000) return false;
+    throw err;
+  }
 }
 
 async function deletePushSubscription(endpoint) {
@@ -1765,6 +1803,9 @@ module.exports = {
   listPushSubscriptions,
   savePushSubscription,
   deletePushSubscription,
+  getPushSubscription,
+  linkPushSubscription,
+  claimTicketAlert,
   addVoucherLog,
   listVoucherLogsByAccreditation,
   findActiveVouchersByAccreditation,

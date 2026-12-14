@@ -100,12 +100,26 @@ const view = () => document.getElementById('view');
 
 function isEmailLike(s) { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s); }
 
-/** Split "#news?article=NW-2001" into { tabId: 'news', articleId: 'NW-2001' }. */
+/** Split "#news?article=NW-2001" into { tabId: 'news', articleId: 'NW-2001' },
+ *  and "#me?section=tickets" (a match-ticket alert) into { tabId: 'me', section: 'tickets' }. */
 function parseHash() {
   const raw = location.hash.replace('#', '');
   const [tabId, query] = raw.split('?');
-  const articleId = query ? new URLSearchParams(query).get('article') : null;
-  return { tabId, articleId };
+  const params = query ? new URLSearchParams(query) : null;
+  const articleId = params ? params.get('article') : null;
+  const section = params ? params.get('section') : null;
+  return { tabId, articleId, section: HUB_SECTIONS.includes(section) ? section : null };
+}
+
+const HUB_SECTIONS = ['meals', 'tickets', 'parking', 'profile'];
+
+/** Open a My Hub section named in the hash, then drop it from the address bar. */
+function takeHubSection(section) {
+  if (!section) return false;
+  HubNav.section = section;
+  if (typeof hubState !== 'undefined') hubState.pick = null;
+  try { history.replaceState({}, document.title, location.pathname + '#me'); } catch (e) { /* cosmetic */ }
+  return true;
 }
 
 /* ---- shell ---------------------------------------------------------------- */
@@ -147,9 +161,10 @@ function init() {
   // Restore tab from URL hash first (so a refresh or a tapped push notification
   // lands on the right screen). A hash like "#news?article=NW-2001" also
   // selects which article to scroll to and highlight once News renders.
-  const { tabId, articleId } = parseHash();
+  const { tabId, articleId, section } = parseHash();
   if (TABS.some((t) => t.id === tabId)) state.tab = tabId;
   if (tabId === 'voucher') { state.tab = 'me'; HubNav.section = 'meals'; }
+  if (tabId === 'me') takeHubSection(section);
   if (articleId) {
     state.newsDeepLinkId = articleId;
     // The article id has been read into state — take it back out of the address
@@ -271,10 +286,19 @@ function updateNavScrollIndicator(nav) {
  * finds nothing left to do.
  */
 function onHashNavigation() {
-  const { tabId, articleId } = parseHash();
+  const { tabId, articleId, section } = parseHash();
   // The old Meals tab: its vouchers now live in My Hub.
   if (tabId === 'voucher') { HubNav.section = 'meals'; go('me'); return; }
   if (!tabId || !allTabs().some((t) => t.id === tabId)) return;
+  // A tapped match-ticket alert: My Hub › Tickets, even if My Hub is open.
+  if (tabId === 'me' && takeHubSection(section)) {
+    state.tab = 'me';
+    hubStopPolling();
+    updateNavActive();
+    render();
+    scrollViewTop();
+    return;
+  }
 
   if (articleId) {
     state.newsDeepLinkId = articleId;

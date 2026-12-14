@@ -1241,3 +1241,6 @@ img {
 .hub-row-title svg {
   width: 14px; height: 14px; vertical-align: -2px; color: var(--faint);
 }
+
+/* Match ticket alerts (My Hub › Tickets): shown once the server says alerts are available. */
+.push-toggle[hidden] { display: none; }
