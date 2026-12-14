@@ -312,9 +312,13 @@ function resetHubData() {
   closePickSheet();
   hubState.pick = null;
   hubState.parking = null;
+  hubState.ticketAlerts = null;
 }
 
-function hubSignOut() {
+async function hubSignOut() {
+  // This device stops getting this client's match-ticket alerts. Done while
+  // the session still works, but never allowed to hold up the sign-out.
+  await Promise.race([untieTicketAlerts(), new Promise((r) => setTimeout(r, 1500))]);
   // Revoke server-side too, so the token is dead even if it is still cached
   // somewhere; a failure there must not leave the device signed in.
   API.cpost('/auth/logout', {}).catch(() => {});
@@ -716,7 +720,7 @@ function renderHubTickets() {
   }
 
   const mine = T.matches.filter((m) => m.ticket || m.request);
-  let html = '';
+  let html = ticketAlertsCardHtml();
 
   if (mine.length) {
     html += `<h2 class="hub-h">${tHtml('tickets.mine')}</h2><div class="stubs">${mine.map(ticketStubHtml).join('')}</div>`;
@@ -734,6 +738,88 @@ function renderHubTickets() {
 
   el.querySelectorAll('[data-pick]').forEach((b) => b.addEventListener('click', () => openSeatPicker(b.dataset.pick)));
   el.querySelectorAll('[data-withdraw]').forEach((b) => b.addEventListener('click', () => withdrawTicketRequest(b.dataset.withdraw)));
+  wireTicketAlerts();
+}
+
+/* ---- match ticket alerts (push) ---------------------------------------------
+   The client ties this browser's push subscription to their accreditation, so
+   the server can tell them when requests open for a match and when AFC decides
+   their request. Media with priority for a match (P1 → P4) are told first.
+   Hidden until the server says alerts are available here. */
+
+function ticketAlertsCardHtml() {
+  if (!(typeof PushMgr !== 'undefined' && PushMgr.supported())) return '';
+  return `<div class="push-toggle" id="talert-card" hidden>
+    <span class="push-toggle-icon">${ICONS.bell}</span>
+    <div class="push-toggle-text">
+      <div class="push-toggle-title">Match ticket alerts</div>
+      <div class="push-toggle-sub" id="talert-sub">Get notified when requests open for a match and when AFC decides your request.</div>
+    </div>
+    <button type="button" class="btn btn-sm push-toggle-btn" id="talert-btn">Enable</button>
+  </div>`;
+}
+
+async function wireTicketAlerts() {
+  const card = document.getElementById('talert-card');
+  const btn = document.getElementById('talert-btn');
+  if (!card || !btn) return;
+  const icon = card.querySelector('.push-toggle-icon');
+
+  const show = (on) => {
+    btn.textContent = on ? 'Turn off' : 'Enable';
+    btn.classList.toggle('btn-primary', !on);
+    btn.dataset.on = on ? '1' : '';
+    card.classList.toggle('push-on', on);
+    if (icon) icon.innerHTML = on ? ICONS.bell : ICONS.bellOff;
+  };
+
+  // Asked once per sign-in: the Tickets screen re-renders after every request.
+  let status = hubState.ticketAlerts;
+  if (!status) {
+    try {
+      const cur = await PushMgr.current().catch(() => null);
+      status = await API.cpost('/me/ticket-alerts/status', { endpoint: cur ? cur.endpoint : '' });
+      hubState.ticketAlerts = status;
+    } catch (e) { return; }
+  }
+  // The card may have been re-rendered away while we waited.
+  if (!status.available || !document.body.contains(card)) return;
+  const sub = document.getElementById('talert-sub');
+  if (sub && !status.opening) sub.textContent = 'Get notified when AFC decides your ticket request.';
+  if (sub && !status.decisions) sub.textContent = 'Get notified when ticket requests open for a match.';
+  show(status.on);
+  card.hidden = false;
+
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    try {
+      if (btn.dataset.on) {
+        const cur = await PushMgr.current();
+        if (cur) await API.cpost('/me/ticket-alerts', { on: false, endpoint: cur.endpoint });
+        status.on = false;
+        show(false);
+        toast('Match ticket alerts turned off on this device.', 'success');
+      } else {
+        const browserSub = await PushMgr.browserSubscription();
+        await API.cpost('/me/ticket-alerts', { on: true, subscription: browserSub.toJSON() });
+        status.on = true;
+        show(true);
+        toast('Match ticket alerts are on for this device.', 'success');
+      }
+    } catch (e) {
+      if (e && e.status === 401) { hubErr(e); return; }
+      toast(e.message || 'Could not change match ticket alerts.', 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
+
+/** On sign-out: this device stops getting the signed-out client's alerts. */
+async function untieTicketAlerts() {
+  if (!(typeof PushMgr !== 'undefined' && PushMgr.supported())) return;
+  const cur = await PushMgr.current().catch(() => null);
+  if (cur) await API.cpost('/me/ticket-alerts', { on: false, endpoint: cur.endpoint }).catch(() => {});
 }
 
 function ticketStubHtml(m) {

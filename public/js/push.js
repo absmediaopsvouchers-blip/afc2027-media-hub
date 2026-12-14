@@ -25,7 +25,9 @@ const PushMgr = {
     return !!(await this.current());
   },
 
-  async subscribe() {
+  /** This browser's push subscription, asking for permission and creating it
+   *  if needed, without registering it for anything on the server yet. */
+  async browserSubscription() {
     if (!this.supported()) throw new Error('This browser does not support push notifications.');
     if (Notification.permission === 'denied') {
       throw new Error('Notifications are blocked for this site — enable them in your browser settings.');
@@ -42,11 +44,14 @@ const PushMgr = {
     // Wait for it to actually become active.
     reg = await navigator.serviceWorker.ready;
     const existing = await reg.pushManager.getSubscription();
-    const sub = existing || await reg.pushManager.subscribe({
+    return existing || reg.pushManager.subscribe({
       userVisibleOnly: true,
       applicationServerKey: urlBase64ToUint8Array(publicKey),
     });
+  },
 
+  async subscribe() {
+    const sub = await this.browserSubscription();
     await API.post('/push/subscribe', sub.toJSON());
     return sub;
   },
