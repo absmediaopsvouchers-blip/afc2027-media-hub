@@ -77,6 +77,7 @@ const meoVouchers = require('./meo-vouchers');
 const meoSummary = require('./meo-summary');
 const meoDb = require('./meo-db');
 const ticketAlerts = require('./ticket-alerts');
+const wallet = require('./wallet');
 const clientPassword = require('./client-password');
 const {
   allowedMeals,
@@ -1609,7 +1610,50 @@ function ticketRoute(fn) {
 }
 
 router.get('/me/tickets', requireClient, ticketRoute(async (req, res) => {
-  res.json(await meoTickets.listForClient(req.client));
+  const list = await meoTickets.listForClient(req.client);
+  // Which wallets an approved ticket can be added to (none unless configured).
+  res.json({ ...list, wallet: wallet.available() });
+}));
+
+// ---- wallet passes for an approved ticket (Apple Wallet / Google Wallet) -------
+// The client asks for a link; the pass's content is re-read from MEO here, so
+// only a seat AFC confirmed for this client ever becomes a pass. See src/wallet.js.
+
+router.post('/me/tickets/:matchId/wallet', requireClient, clientWriteLimiter, ticketRoute(async (req, res) => {
+  const kind = String((req.body && req.body.kind) || '');
+  const can = wallet.available();
+  if (!(kind === 'apple' || kind === 'google') || !can[kind]) {
+    return res.status(404).json({ code: 'WALLET_OFF', error: 'This wallet is not available.' });
+  }
+  const matchId = String(req.params.matchId || '').slice(0, 80);
+  const list = await meoTickets.listForClient(req.client);
+  const data = wallet.passData(req.client, (list.matches || []).find((m) => m.id === matchId));
+  if (!data) return res.status(409).json({ code: 'NO_TICKET', error: 'You have no confirmed seat for this match yet.' });
+  if (kind === 'apple') {
+    return res.json({ url: `/api/wallet/apple/${wallet.signLink(data)}.pkpass` });
+  }
+  const origin = `${req.protocol}://${req.get('host')}`;
+  return res.json({ url: wallet.googleSaveUrl(data, origin) });
+}));
+
+// Opened by the phone itself (no session header), so the link is the proof:
+// HMAC-signed, valid for ten minutes, built by the route above.
+router.get('/wallet/apple/:token', wrap(async (req, res) => {
+  const data = wallet.readLink(req.params.token);
+  if (!data) return res.status(410).type('text/plain').send('This link has expired. Open My Hub and tap Add to Apple Wallet again.');
+  let buf;
+  try {
+    buf = await wallet.applePass(data);
+  } catch (err) {
+    console.error('[wallet] apple pass:', err.message);
+    return res.status(503).type('text/plain').send('Could not build the pass right now.');
+  }
+  res.set({
+    'Content-Type': 'application/vnd.apple.pkpass',
+    'Content-Disposition': `attachment; filename="AFC2027-${String(data.matchId).replace(/[^A-Za-z0-9_-]/g, '')}.pkpass"`,
+    'Cache-Control': 'no-store',
+  });
+  res.send(buf);
 }));
 
 // ---- match-ticket alerts (push, P1 → P4) -------------------------------------
@@ -1669,8 +1713,17 @@ router.post('/me/tickets/:matchId/request', requireClient, clientWriteLimiter, t
 }));
 
 router.delete('/me/tickets/:matchId/request', requireClient, clientWriteLimiter, ticketRoute(async (req, res) => {
-  await meoTickets.withdrawRequest(req.client, String(req.params.matchId || '').slice(0, 80));
-  res.json({ ok: true });
+  const matchId = String(req.params.matchId || '').slice(0, 80);
+  await meoTickets.withdrawRequest(req.client, matchId);
+  // A parking permit goes with the ticket (src/meo-vapps.js): an undecided
+  // parking request for the same match is withdrawn with it.
+  let parkingWithdrawn = false;
+  try {
+    parkingWithdrawn = await meoVapps.withdrawRequest(req.client, matchId, { quiet: true });
+  } catch (err) {
+    console.error('[meo-vapps] withdraw with ticket:', err.message);
+  }
+  res.json({ ok: true, parkingWithdrawn });
 }));
 
 // ---- my parking permits (stadium VAPP, via the MEO Desk Portal) ---------------

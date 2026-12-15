@@ -719,26 +719,194 @@ function renderHubTickets() {
     return;
   }
 
-  const mine = T.matches.filter((m) => m.ticket || m.request);
-  let html = ticketAlertsCardHtml();
-
-  if (mine.length) {
-    html += `<h2 class="hub-h">${tHtml('tickets.mine')}</h2><div class="stubs">${mine.map(ticketStubHtml).join('')}</div>`;
+  // Every match falls in exactly one group, so the counts add up.
+  const g = { approved: [], submitted: [], open: [], soon: [], closed: [] };
+  for (const m of T.matches) {
+    const r = m.request;
+    if (m.ticket || (r && r.status === 'Approved')) g.approved.push(m);
+    else if (r) g.submitted.push(m);
+    else if (m.phase === 'open') g.open.push(m);
+    else if (m.phase === 'soon') g.soon.push(m);
+    else g.closed.push(m);
   }
+  // Requests still in play before the ones AFC has turned down.
+  g.submitted.sort((a, b) => (a.request.status === 'Declined') - (b.request.status === 'Declined'));
+  const filter = hubState.mtFilter || 'all';
+  const zoneName = T.zone === 'PPP' ? 'Photo Positions' : 'Media Tribune';
 
-  html += `<div class="mcards-head">
-      <h2 class="hub-h">Select a Match</h2>
-      <span class="role-pill">${esc(T.role)} · ${T.zone === 'PPP' ? 'Photo Positions' : 'Media Tribune'}</span>
+  let html = `<div class="mcards-head">
+      <h2 class="hub-h">Match tickets</h2>
+      <span class="role-pill">${esc(T.role)} · ${zoneName}</span>
     </div>
-    <p class="hub-lede">Choose a seat and send a request. AFC reviews every request and the Media Desk hands over the printed ticket.</p>`;
-  html += T.matches.length
-    ? `<div class="mcards">${T.matches.map(matchCardHtml).join('')}</div>`
-    : emptyHtml('No matches are listed yet.');
+    <p class="hub-lede">Pick a seat for an open match. AFC reviews every request; once confirmed, collect the printed ticket at the Media Desk.</p>`;
+  html += bkSegHtml('mt', {
+    all: T.matches.length, open: g.open.length + g.soon.length, submitted: g.submitted.length, approved: g.approved.length,
+  }, filter);
+  html += ticketAlertsCardHtml();
+
+  const sections = [];
+  if (filter === 'all' || filter === 'approved') {
+    sections.push(bkSectionHtml('Your tickets', g.approved, `<div class="stubs">${g.approved.map(ticketStubHtml).join('')}</div>`,
+      filter === 'approved' ? 'No confirmed tickets yet. Seats AFC approves for you appear here.' : ''));
+  }
+  if (filter === 'all' || filter === 'submitted') {
+    sections.push(bkSectionHtml('Your requests', g.submitted, `<div class="stubs">${g.submitted.map(ticketStubHtml).join('')}</div>`,
+      filter === 'submitted' ? 'No requests waiting. Requests you send show here until AFC decides them.' : ''));
+  }
+  if (filter === 'all' || filter === 'open') {
+    sections.push(bkSectionHtml('Open for requests', g.open, `<div class="mcards">${g.open.map(matchCardHtml).join('')}</div>`,
+      filter === 'open' && !g.soon.length ? 'No match is taking requests right now. Requests open 48 hours before kick-off.' : ''));
+    sections.push(bkSectionHtml('Opening soon', g.soon, bkRowsHtml(g.soon.map(ticketRowInfo)), ''));
+  }
+  if (filter === 'all' && g.closed.length) {
+    sections.push(`<details class="bk-closed"><summary>Closed for requests <span class="bk-count">${g.closed.length}</span></summary>
+      ${bkRowsHtml(g.closed.map(ticketRowInfo))}
+      <p class="bk-closed-note">The Media Desk hands out any free seats first come, first served.</p></details>`);
+  }
+  const body = sections.filter(Boolean).join('');
+  html += body || emptyHtml('No matches are listed yet.');
   el.innerHTML = html;
 
+  wireBkSeg(el, 'mtFilter', renderHubTickets);
   el.querySelectorAll('[data-pick]').forEach((b) => b.addEventListener('click', () => openSeatPicker(b.dataset.pick)));
   el.querySelectorAll('[data-withdraw]').forEach((b) => b.addEventListener('click', () => withdrawTicketRequest(b.dataset.withdraw)));
+  el.querySelectorAll('[data-wallet]').forEach((b) => b.addEventListener('click', () => addToWallet(b.dataset.match, b.dataset.wallet, b)));
   wireTicketAlerts();
+}
+
+/** A not-yet-open or closed match as one compact row. */
+function ticketRowInfo(m) {
+  const kicker = [m.matchNumber ? `Match ${m.matchNumber}` : '', m.stage].filter(Boolean).join(' · ');
+  let note;
+  if (m.closedForRole) note = `${hubState.tickets.role} tickets are closed for this match`;
+  else if (m.phase === 'soon') note = m.opensAt ? `Opens ${matchWhen(m.opensAt)} · ${relTime(m.opensAt)}` : 'Not open yet';
+  else note = 'Requests closed';
+  return {
+    kicker, title: teamsOf(m),
+    sub: `${venueShort(m.venueName) || m.venueCode} · ${matchWhen(m.kickoffAt || m.date)}`,
+    note, tone: m.phase === 'soon' ? 'soon' : 'closed',
+  };
+}
+
+/* =============================================================================
+   Bookings overview — shared by Tickets and Parking: one filter bar with
+   counts, then confirmed bookings, requests in review, open matches, matches
+   opening soon and closed ones, in that order.
+   ========================================================================== */
+
+const BK_FILTERS = [['all', 'All'], ['open', 'Open'], ['submitted', 'Submitted'], ['approved', 'Approved']];
+
+function bkSegHtml(scope, counts, active) {
+  return `<div class="bk-seg" role="tablist" aria-label="Show">${BK_FILTERS.map(([id, label]) => `
+    <button type="button" role="tab" class="bk-seg-btn bk-${id}${id === active ? ' active' : ''}" aria-selected="${id === active}" data-bk-filter="${id}">
+      <b>${Number(counts[id]) || 0}</b><span>${label}</span>
+    </button>`).join('')}</div>`;
+}
+
+function wireBkSeg(el, key, rerender) {
+  el.querySelectorAll('[data-bk-filter]').forEach((b) => b.addEventListener('click', () => {
+    if (hubState[key] === b.dataset.bkFilter) return;
+    hubState[key] = b.dataset.bkFilter;
+    rerender();
+  }));
+}
+
+/** A titled group, or '' when it has nothing (unless an empty message is given). */
+function bkSectionHtml(title, items, inner, emptyMsg) {
+  if (!items.length && !emptyMsg) return '';
+  return `<section class="bk-sec">
+    <h3 class="bk-h">${esc(title)}${items.length ? ` <span class="bk-count">${items.length}</span>` : ''}</h3>
+    ${items.length ? inner : `<p class="bk-empty">${esc(emptyMsg)}</p>`}
+  </section>`;
+}
+
+function bkRowsHtml(rows) {
+  return `<ul class="bk-rows">${rows.map((r) => `<li class="bk-row bk-row-${r.tone}">
+    <span class="bk-row-ico">${r.tone === 'soon' ? ICONS.clock : ICONS.lock}</span>
+    <span class="bk-row-main">
+      ${r.kicker ? `<span class="bk-row-k">${esc(r.kicker)}</span>` : ''}
+      <span class="bk-row-t">${esc(r.title)}</span>
+      <span class="bk-row-s">${esc(r.sub)}</span>
+      <span class="bk-row-n">${esc(r.note)}</span>
+    </span>
+  </li>`).join('')}</ul>`;
+}
+
+/** Progress of one request: [{ label, sub, state: done | now | fail | todo }]. */
+function bkStepsHtml(steps) {
+  return `<ol class="bk-steps">${steps.map((s) => `<li class="bk-step is-${s.state}">
+    <span class="bk-dot" aria-hidden="true">${s.state === 'done' ? ICONS.check : s.state === 'fail' ? ICONS.close : ''}</span>
+    <span class="bk-step-l">${esc(s.label)}</span>
+    ${s.sub ? `<span class="bk-step-s">${esc(s.sub)}</span>` : ''}
+  </li>`).join('')}</ol>`;
+}
+
+/** "in 5 h" / "in 2 days" / "3 h ago". */
+function relTime(iso, now = Date.now()) {
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return '';
+  const d = t - now;
+  const a = Math.abs(d);
+  const v = a < 3600e3 ? `${Math.max(1, Math.round(a / 60e3))} min`
+    : a < 48 * 3600e3 ? `${Math.round(a / 3600e3)} h`
+      : `${Math.round(a / 86400e3)} days`;
+  return d >= 0 ? `in ${v}` : `${v} ago`;
+}
+
+/** True when iso is in the future but less than `ms` away. */
+function withinMs(iso, ms, now = Date.now()) {
+  const t = Date.parse(iso);
+  return Number.isFinite(t) && t > now && t - now < ms;
+}
+
+/** Firestore timestamps arrive as ISO strings or { _seconds } objects. */
+function isoOf(v) {
+  if (!v) return '';
+  if (typeof v === 'string') return v;
+  const s = v._seconds != null ? v._seconds : v.seconds;
+  return s != null ? new Date(s * 1000).toISOString() : '';
+}
+
+/** "[KAS] King Abdullah Sports City" → "King Abdullah Sports City". */
+function venueShort(name) {
+  return String(name || '').replace(/^\[[A-Z0-9]+\]\s*/, '');
+}
+
+/* ---- wallet passes ---------------------------------------------------------- */
+
+const UA = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+const IS_ANDROID = /Android/i.test(UA);
+const IS_APPLE = /iPhone|iPad|iPod|Macintosh/i.test(UA) && !IS_ANDROID;
+
+/** The wallet buttons this device should see (iPhone: Apple, Android: Google, else both). */
+function walletButtonsHtml(m) {
+  const W = (hubState.tickets && hubState.tickets.wallet) || {};
+  const showApple = W.apple && !IS_ANDROID;
+  const showGoogle = W.google && !(IS_APPLE && /iPhone|iPad|iPod/i.test(UA));
+  if (!showApple && !showGoogle) return '';
+  const id = esc(m.id);
+  return `<div class="wallet-row">
+    ${showApple ? `<button type="button" class="wallet-btn wallet-apple" data-wallet="apple" data-match="${id}">
+      <span class="wallet-glyph" aria-hidden="true">${ICONS.wallet}</span><span><small>Add to</small>Apple Wallet</span></button>` : ''}
+    ${showGoogle ? `<button type="button" class="wallet-btn wallet-google" data-wallet="google" data-match="${id}">
+      <span class="wallet-glyph" aria-hidden="true">${ICONS.wallet}</span><span><small>Add to</small>Google Wallet</span></button>` : ''}
+  </div>`;
+}
+
+async function addToWallet(matchId, kind, btn) {
+  if (btn) btn.disabled = true;
+  // Opened before the await so a pop-up blocker treats it as the tap's own window.
+  const win = kind === 'google' ? window.open('', '_blank') : null;
+  try {
+    const r = await API.cpost('/me/tickets/' + encodeURIComponent(matchId) + '/wallet', { kind });
+    if (win) win.location.href = r.url;
+    else window.location.href = r.url;   // Safari hands a .pkpass straight to Wallet
+  } catch (e) {
+    if (win) win.close();
+    hubErr(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 /* ---- match ticket alerts (push) ---------------------------------------------
@@ -832,32 +1000,57 @@ function ticketStubHtml(m) {
   else if (r.status === 'Pending' || r.status === 'Waitlisted') note = seat ? `You asked for ${seatLabel(seat)}. AFC may assign a different seat.` : 'You asked for any free seat.';
   else if (r.status === 'Declined') note = r.declineReason ? `Reason: ${r.declineReason}. The Media Desk can help on matchday.` : 'The Media Desk can help on matchday.';
   const canWithdraw = !t && (r.status === 'Pending' || r.status === 'Waitlisted');
-  return `<article class="stub stub-seat ${seatIsFinal ? 'is-final' : ''}">
+  const ko = m.kickoffAt || m.date;
+  const kicker = [m.matchNumber ? `Match ${m.matchNumber}` : '', ZONE_NAME[(t && t.zone) || r.zone] || '', m.venueCode].filter(Boolean).join(' · ');
+  const countdown = seatIsFinal && m.kickoffAt ? `<span class="bk-when${withinMs(m.kickoffAt, 24 * 3600e3) ? ' is-soon' : ''}">${ICONS.clock}Kick-off ${esc(relTime(m.kickoffAt))}</span>` : '';
+  return `<article class="stub stub-seat ${seatIsFinal ? 'is-final' : ''}${r.status === 'Declined' ? ' is-declined' : ''}">
     <header class="stub-head">
       <div>
-        <div class="stub-kicker">${esc(ZONE_NAME[(t && t.zone) || r.zone] || '')} · ${esc(m.venueCode)}</div>
+        <div class="stub-kicker">${esc(kicker)}</div>
         <div class="stub-title">${esc(teamsOf(m))}</div>
-        <div class="stub-when">${esc(matchWhen(m.kickoffAt || m.date))}</div>
+        <div class="stub-when">${esc(venueShort(m.venueName) || m.venueCode)} · ${esc(matchWhen(ko))}</div>
+        ${countdown}
       </div>
       ${requestBadge(r, t)}
     </header>
+    ${bkStepsHtml(ticketSteps(m))}
     <div class="stub-perf" aria-hidden="true"></div>
     <div class="stub-seatline">
       <div class="stub-seat-code ${seatIsFinal ? '' : 'is-wish'}" aria-label="${esc(seat ? seatLabel(seat) : 'Any seat')}">${seat ? seatShort(seat) : 'Any'}</div>
       <div class="stub-seat-note">${seat ? `<strong>${esc(seatLabel(seat))}</strong>` : ''}<span>${esc(note)}</span></div>
     </div>
+    ${seatIsFinal ? walletButtonsHtml(m) : ''}
     ${canWithdraw ? `<footer class="stub-actions"><button type="button" class="btn btn-ghost btn-sm" data-withdraw="${esc(m.id)}">${ICONS.close}<span>Withdraw request</span></button></footer>` : ''}
   </article>`;
+}
+
+/** Where a ticket request stands: sent → AFC's decision → collect at the desk. */
+function ticketSteps(m) {
+  const t = m.ticket;
+  const r = m.request;
+  const sentAt = r ? isoOf(r.createdAt) : '';
+  const first = r
+    ? { label: 'Requested', sub: sentAt ? matchWhen(sentAt) : '', state: 'done' }
+    : { label: 'Assigned by the desk', state: 'done' };
+  if (t || (r && r.status === 'Approved')) {
+    return [first, { label: 'AFC confirmed', state: 'done' }, { label: 'Collect at Media Desk', sub: 'Bring your accreditation', state: 'now' }];
+  }
+  if (r && r.status === 'Declined') {
+    return [first, { label: 'Not approved', state: 'fail' }, { label: 'Collect at Media Desk', state: 'todo' }];
+  }
+  return [first,
+    { label: r && r.status === 'Waitlisted' ? 'On the waiting list' : 'AFC reviewing', sub: hubState.ticketAlerts && hubState.ticketAlerts.on ? 'You get an alert when it is decided' : '', state: 'now' },
+    { label: 'Collect at Media Desk', state: 'todo' }];
 }
 
 /** A seat code as printed on the card pill: "D17-C", "P45", "F001". */
 function seatCodeText(code) {
   const c = String(code || '').toUpperCase();
-  let m = c.match(/MT-D(d{3})-([A-Z])$/);
+  let m = c.match(/MT-D(\d{3})-([A-Z])$/);
   if (m) return `D${Number(m[1])}-${m[2]}`;
-  m = c.match(/PPP-P(d{3})$/);
+  m = c.match(/PPP-P(\d{3})$/);
   if (m) return `P${Number(m[1])}`;
-  m = c.match(/PPP-T([A-Z]d{3})$/);
+  m = c.match(/PPP-T([A-Z]\d{3})$/);
   return m ? m[1] : c;
 }
 
@@ -907,7 +1100,8 @@ function matchCardHtml(m) {
   if (m.ticket || m.request) {
     foot = '<span class="mcard-note">Details above, under your requests and tickets.</span>';
   } else if (m.phase === 'open') {
-    foot = `<span class="mcard-note">Open until kick-off</span>
+    const urgent = m.closesAt && withinMs(m.closesAt, 6 * 3600e3);
+    foot = `<span class="mcard-note${urgent ? ' is-urgent' : ''}">${m.closesAt ? `${urgent ? ICONS.clock : ''}Closes at kick-off · ${esc(relTime(m.closesAt))}` : 'Open until kick-off'}</span>
       <button type="button" class="btn btn-primary btn-sm" data-pick="${esc(m.id)}">Select Seat →</button>`;
   } else if (m.closedForRole) {
     foot = `<span class="mcard-note">${esc(T.role)} tickets are closed for this match.</span>`;
@@ -926,17 +1120,19 @@ function matchCardHtml(m) {
       ${matchPill(m)}
     </header>
     <h3 class="mcard-title">${esc(teamsOf(m))}</h3>
-    <p class="mcard-meta">${esc(m.venueName.replace(/^[[A-Z0-9]+]s*/, ''))} · ${esc(matchWhen(m.kickoffAt || m.date))}</p>
+    <p class="mcard-meta">${esc(venueShort(m.venueName) || m.venueCode)} · ${esc(matchWhen(m.kickoffAt || m.date))}</p>
     ${matchAvailability(m)}
     <footer class="mcard-foot">${foot}</footer>
   </article>`;
 }
 
 async function withdrawTicketRequest(matchId) {
-  if (!(await askConfirm({ title: 'Withdraw your ticket request?', body: 'Your request for this match is cancelled. You can send a new one while requests are open.', confirmLabel: 'Withdraw request', cancelLabel: 'Keep it' }))) return;
+  const body = 'Your request for this match is cancelled. You can send a new one while requests are open. A parking request you sent for the same match is withdrawn with it, because parking goes with the ticket.';
+  if (!(await askConfirm({ title: 'Withdraw your ticket request?', body, confirmLabel: 'Withdraw request', cancelLabel: 'Keep it' }))) return;
   try {
-    await API.cdel('/me/tickets/' + encodeURIComponent(matchId) + '/request');
-    toast('Request withdrawn.', 'success');
+    const r = await API.cdel('/me/tickets/' + encodeURIComponent(matchId) + '/request');
+    toast(r && r.parkingWithdrawn ? 'Ticket and parking requests withdrawn.' : 'Request withdrawn.', 'success');
+    if (r && r.parkingWithdrawn) hubState.parking = null;
     await loadHubTickets();
   } catch (e) { hubErr(e); await loadHubTickets(); }
 }
@@ -1381,7 +1577,7 @@ async function sendTicketRequest(S) {
 
 const VAPP_BADGE = {
   Pending: ['badge-amber', 'Waiting for AFC'],
-  Approved: ['badge-green', 'Approved · collect at the desk'],
+  Approved: ['badge-green', 'Approved'],
   Rejected: ['badge-red', 'Not approved'],
   Collected: ['badge-gray', 'Collected'],
 };
@@ -1404,69 +1600,227 @@ function renderHubParking() {
   const el = hubBody();
   if (!el) return;
   const P = hubState.parking || {};
-  let html = `<h2 class="hub-h">${tHtml('me.vapps')}</h2>
+  let html = `<div class="mcards-head"><h2 class="hub-h">${tHtml('me.vapps')}</h2></div>
     <p class="hub-lede">Ask for a stadium parking permit for a match. AFC reviews every request; once approved, collect the permit at the Media Desk.</p>`;
+  if (P.eligible && P.connected !== false) html += parkingRuleHtml(P.ticketZone);
 
   if (P.connected === false) { el.innerHTML = html + emptyHtml('Parking requests are not available right now.'); return; }
 
-  const permits = P.permits || [];
-  if (permits.length) {
-    html += `<ul class="rows">${permits.map((p) => `<li class="row">
-      <span class="row-icon">${ICONS.map}</span>
-      <span class="row-main">
-        <span class="row-title">Permit <span class="mono">${esc(p.permitRef || '—')}</span></span>
-        <span class="row-sub">${esc(p.venue || '')}${p.matches && p.matches.length ? ` · ${esc(p.matches.join(', '))}` : ''}${p.plateNumber ? ` · ${esc(p.plateNumber)}` : ''}</span>
-      </span>
-      <span class="badge ${p.status === 'Collected' ? 'badge-gray' : 'badge-green'}">${esc(p.status === 'Collected' ? 'Collected' : 'Ready at the desk')}</span>
-    </li>`).join('')}</ul>`;
-  }
-
-  if (!P.eligible) {
-    el.innerHTML = html + emptyHtml('Parking permits for your category are arranged by the broadcast desk.');
-    return;
-  }
   const rows = P.matches || [];
   const canAsk = P.enabled;
-  if (!rows.length) {
-    el.innerHTML = html + emptyHtml(canAsk ? 'No matches are taking parking requests yet.' : 'Parking requests are closed at the moment.');
+  // Permits the desk issued that no request of this client points at
+  // (e.g. a permit handed out over the counter) still count as bookings.
+  const refs = new Set(rows.map((m) => m.request && m.request.permitRef).filter(Boolean));
+  const loosePermits = (P.permits || []).filter((p) => !p.permitRef || !refs.has(p.permitRef));
+
+  const g = { approved: [], submitted: [], open: [], soon: [], closed: [] };
+  if (P.eligible) {
+    for (const m of rows) {
+      const r = m.request;
+      const st = m.window && m.window.state;
+      if (r && (r.status === 'Approved' || r.status === 'Collected')) g.approved.push(m);
+      else if (r) g.submitted.push(m);
+      else if (canAsk && st === 'open') g.open.push(m);
+      else if (canAsk && st === 'upcoming') g.soon.push(m);
+      else g.closed.push(m);
+    }
+    g.submitted.sort((a, b) => (a.request.status === 'Rejected') - (b.request.status === 'Rejected'));
+  }
+  const filter = hubState.pkFilter || 'all';
+  html += bkSegHtml('pk', {
+    all: rows.length + loosePermits.length,
+    open: g.open.length + g.soon.length,
+    submitted: g.submitted.length,
+    approved: g.approved.length + loosePermits.length,
+  }, filter);
+
+  const sections = [];
+  if (filter === 'all' || filter === 'approved') {
+    const items = [...g.approved, ...loosePermits];
+    sections.push(bkSectionHtml('Your permits', items,
+      `<div class="stubs">${g.approved.map(parkingStubHtml).join('')}${loosePermits.map(loosePermitHtml).join('')}</div>`,
+      filter === 'approved' ? 'No approved permits yet. Permits AFC approves for you appear here.' : ''));
+  }
+  if (!P.eligible) {
+    el.innerHTML = html + sections.join('') + emptyHtml('Parking permits for your category are arranged by the broadcast desk.');
+    wireBkSeg(el, 'pkFilter', renderHubParking);
     return;
   }
-  html += `<ul class="rows">${rows.map((m) => parkingRowHtml(m, canAsk)).join('')}</ul>`;
+  if (filter === 'all' || filter === 'submitted') {
+    sections.push(bkSectionHtml('Your requests', g.submitted, `<div class="stubs">${g.submitted.map(parkingStubHtml).join('')}</div>`,
+      filter === 'submitted' ? 'No requests waiting. Requests you send show here until AFC decides them.' : ''));
+  }
+  if (filter === 'all' || filter === 'open') {
+    sections.push(bkSectionHtml('Open for requests', g.open, `<div class="mcards">${g.open.map(parkingCardHtml).join('')}</div>`,
+      filter === 'open' && !g.soon.length ? (canAsk ? 'No match is taking parking requests right now.' : 'Parking requests are closed at the moment.') : ''));
+    sections.push(bkSectionHtml('Opening soon', g.soon, bkRowsHtml(g.soon.map(parkingRowInfo)), ''));
+  }
+  if (filter === 'all' && g.closed.length) {
+    sections.push(`<details class="bk-closed"><summary>Closed for requests <span class="bk-count">${g.closed.length}</span></summary>
+      ${bkRowsHtml(g.closed.map(parkingRowInfo))}</details>`);
+  }
+  const body = sections.filter(Boolean).join('');
+  html += body || emptyHtml(canAsk ? 'No matches are taking parking requests yet.' : 'Parking requests are closed at the moment.');
   el.innerHTML = html;
+  wireBkSeg(el, 'pkFilter', renderHubParking);
   el.querySelectorAll('[data-vapp-for]').forEach((b) => b.addEventListener('click', () => openVappForm(b.dataset.vappFor)));
   el.querySelectorAll('[data-cancel-vapp]').forEach((b) => b.addEventListener('click', () => cancelVapp(b.dataset.cancelVapp)));
+  el.querySelectorAll('[data-goto-tickets]').forEach((b) => b.addEventListener('click', () => {
+    HubNav.section = 'tickets';
+    renderMe();
+    scrollViewTop(true);
+  }));
 }
 
-function parkingRowHtml(m, canAsk) {
-  const r = m.request;
-  let side = '';
-  let extra = '';
-  let detail = '';
-  if (r) {
-    const [cls, label] = VAPP_BADGE[r.status] || ['badge-gray', r.status];
-    side = `<span class="badge ${cls}">${esc(label)}</span>`;
-    // Plate and AFC's note sit under the match, not beside the badge, where
-    // they would squeeze the match name into a narrow column on a phone.
-    const bits = [r.plateNumber, r.decisionNote].filter(Boolean).map(esc).join(' · ');
-    if (bits) detail = `<span class="row-meta">${bits}</span>`;
-    if (r.status === 'Pending') extra += `<div class="row-full"><button type="button" class="btn btn-ghost btn-sm" data-cancel-vapp="${esc(m.id)}">${ICONS.close}<span>Withdraw request</span></button></div>`;
-  } else if (canAsk && m.window && m.window.state === 'open') {
-    side = `<button type="button" class="btn btn-primary btn-sm" data-vapp-for="${esc(m.id)}">${ICONS.map}<span>Request permit</span></button>`;
-    extra = `<div class="row-full" id="hub-vapp-${esc(m.id)}"></div>`;
-  } else {
-    side = `<span class="badge badge-gray">${esc(m.window && m.window.state === 'upcoming' ? 'Opens soon' : 'Closed')}</span>`;
+/** The dependency, said once at the top of the Parking tab. */
+function parkingRuleHtml(zone) {
+  const seat = zone === 'PPP' ? 'pitch photo position' : 'Media Tribune seat';
+  return `<div class="park-rule" role="note">
+    <span class="park-rule-ico">${ICONS.ticket}</span>
+    <div><strong>Parking goes with your ${esc(seat)}</strong>
+      <span>You can ask for a permit only for a match where you have requested a ${esc(seat)}. AFC approves parking only after your seat is approved; if the seat is not approved, the parking request is rejected too.</span></div>
+  </div>`;
+}
+
+/** "M113 ZZ TEST M v ZZ TEST B" → { kicker: 'Match 113', title: 'ZZ TEST M vs ZZ TEST B' }. */
+function parkingTitle(m) {
+  const label = String(m.label || m.id);
+  const hit = label.match(/^M(\d+)\s+(.+)$/);
+  const title = (hit ? hit[2] : label).replace(/\s+v\s+/i, ' vs ');
+  return { kicker: hit ? `Match ${Number(hit[1])}` : '', title };
+}
+
+function parkingWhere(m) {
+  return [venueShort(m.venue), m.kickoffAt ? matchWhen(m.kickoffAt) : ''].filter(Boolean).join(' · ');
+}
+
+function parkingRowInfo(m) {
+  const t = parkingTitle(m);
+  return { kicker: t.kicker, title: t.title, sub: parkingWhere(m), note: parkingWindowText(m.window) + (m.window && m.window.state === 'upcoming' && m.window.opensAt ? ` · ${relTime(m.window.opensAt)}` : ''), tone: m.window && m.window.state === 'upcoming' ? 'soon' : 'closed' };
+}
+
+/** An open match: request a permit, with the form opening in place. */
+function parkingCardHtml(m) {
+  const t = parkingTitle(m);
+  const w = m.window || {};
+  const urgent = w.closesAt && withinMs(w.closesAt, 6 * 3600e3);
+  return `<article class="mcard is-open">
+    <header class="mcard-head">
+      <span class="mcard-kicker">${esc(t.kicker || 'Match')}</span>
+      <span class="mpill mpill-open">Open</span>
+    </header>
+    <h3 class="mcard-title">${esc(t.title)}</h3>
+    <p class="mcard-meta">${esc(parkingWhere(m))}</p>
+    ${linkedTicketHtml(m.ticket)}
+    <footer class="mcard-foot">
+      <span class="mcard-note${urgent ? ' is-urgent' : ''}">${urgent ? ICONS.clock : ''}${esc(w.closesAt ? `Requests close ${matchWhen(w.closesAt)} · ${relTime(w.closesAt)}` : 'Requests open')}</span>
+      ${parkingCta(m)}
+    </footer>
+    <div class="row-full" id="hub-vapp-${esc(m.id)}"></div>
+  </article>`;
+}
+
+function parkingSteps(r, ticket) {
+  const sent = { label: 'Requested', sub: r.submittedAt ? matchWhen(isoOf(r.submittedAt)) : '', state: 'done' };
+  const tk = ticket || { status: 'none', zone: 'MT' };
+  const short = tk.zone === 'PPP' ? 'Photo position' : 'Media Tribune';
+  const final = r.status === 'Approved' || r.status === 'Collected';
+  // The ticket step: approved before parking can be, so a decided permit shows it done.
+  const tStep = final || tk.status === 'approved' ? { label: `${short} approved`, state: 'done' }
+    : tk.status === 'declined' ? { label: `${short} not approved`, state: 'fail' }
+      : { label: `${short} in review`, sub: 'Decided first', state: r.status === 'Rejected' ? 'todo' : 'now' };
+  if (r.status === 'Collected') return [sent, tStep, { label: 'Parking approved', state: 'done' }, { label: 'Permit collected', state: 'done' }];
+  if (r.status === 'Approved') return [sent, tStep, { label: 'Parking approved', sub: r.decidedAt ? matchWhen(isoOf(r.decidedAt)) : '', state: 'done' }, { label: 'Collect at Media Desk', state: 'now' }];
+  if (r.status === 'Rejected') return [sent, tStep, { label: 'Not approved', state: 'fail' }, { label: 'Collect at Media Desk', state: 'todo' }];
+  return [sent, tStep, { label: 'Parking decision', state: tk.status === 'approved' ? 'now' : 'todo' }, { label: 'Collect at Media Desk', state: 'todo' }];
+}
+
+/** The Media Tribune / photo position ticket this permit depends on, as one line. */
+function linkedTicketHtml(t) {
+  if (!t) return '';
+  const name = t.zone === 'PPP' ? 'pitch photo position' : 'Media Tribune seat';
+  const map = {
+    approved: ['ok', ICONS.check, `Your ${name} for this match is confirmed.`],
+    pending: ['wait', ICONS.clock, `Your ${name} request is in review. AFC decides parking after it.`],
+    declined: ['no', ICONS.close, `Your ${name} request was not approved, so parking cannot be issued for this match.`],
+    none: ['need', ICONS.info, `Parking goes with a ${name}. Request your seat for this match first.`],
+  };
+  const [tone, icon, text] = map[t.status] || map.none;
+  return `<p class="link-tk link-tk-${tone}">${icon}<span>${esc(text)}</span></p>`;
+}
+
+/** The open card's button: ask for a ticket first when there is none to go with. */
+function parkingCta(m) {
+  const t = m.ticket || { status: 'none' };
+  if (t.status === 'declined') return '';
+  if (t.status === 'none') {
+    return `<button type="button" class="btn btn-ghost btn-sm" data-goto-tickets>${ICONS.ticket}<span>${t.zone === 'PPP' ? 'Request a photo position' : 'Request a Media Tribune seat'}</span></button>`;
   }
-  return `<li class="row row-wrap">
-    <span class="row-main">
-      <span class="row-title">${esc(m.label)}</span>
-      <span class="row-sub">${esc(m.venue || '')}${m.kickoffAt ? ` · ${esc(matchWhen(m.kickoffAt))}` : ''}</span>
-      ${r ? '' : `<span class="row-meta">${esc(parkingWindowText(m.window))}</span>`}
-      ${r && r.status !== 'Pending' ? '' : (r ? `<span class="row-meta">Sent ${esc(fmtDateTime(r.submittedAt))}</span>` : '')}
-      ${detail}
-    </span>
-    ${side}
-    ${extra}
-  </li>`;
+  return `<button type="button" class="btn btn-primary btn-sm" data-vapp-for="${esc(m.id)}">${ICONS.car}<span>Request permit</span></button>`;
+}
+
+/** A request or approved permit for one match, as a ticket stub. */
+function parkingStubHtml(m) {
+  const r = m.request;
+  const t = parkingTitle(m);
+  const [cls, label] = VAPP_BADGE[r.status] || ['badge-gray', r.status];
+  const final = r.status === 'Approved' || r.status === 'Collected';
+  const ref = r.permitRef || '';
+  let note;
+  if (r.status === 'Approved') note = 'Collect the permit at the Media Desk and display it on your dashboard.';
+  else if (r.status === 'Collected') note = 'Display the permit on your dashboard at the stadium car park.';
+  else if (r.status === 'Rejected') note = r.decisionNote ? `Reason: ${r.decisionNote}` : 'The Media Desk can help on matchday.';
+  else if (m.ticket && m.ticket.status === 'declined') note = `Your ${m.ticket.zone === 'PPP' ? 'pitch photo position' : 'Media Tribune'} request was not approved, so this parking request will be rejected.`;
+  else if (m.ticket && m.ticket.status !== 'approved') note = `AFC decides parking once your ${m.ticket.zone === 'PPP' ? 'pitch photo position' : 'Media Tribune'} request is approved.`;
+  else note = 'AFC reviews every request before the window closes.';
+  const countdown = final && m.kickoffAt && Date.parse(m.kickoffAt) > Date.now()
+    ? `<span class="bk-when${withinMs(m.kickoffAt, 24 * 3600e3) ? ' is-soon' : ''}">${ICONS.clock}Kick-off ${esc(relTime(m.kickoffAt))}</span>` : '';
+  return `<article class="stub stub-seat stub-park ${final ? 'is-final' : ''}${r.status === 'Rejected' ? ' is-declined' : ''}">
+    <header class="stub-head">
+      <div>
+        <div class="stub-kicker">${esc([t.kicker, 'Stadium parking'].filter(Boolean).join(' · '))}</div>
+        <div class="stub-title">${esc(t.title)}</div>
+        <div class="stub-when">${esc(parkingWhere(m))}</div>
+        ${countdown}
+      </div>
+      <span class="badge ${cls}">${final ? ICONS.check : '<span class="dot"></span>'}${esc(label)}</span>
+    </header>
+    ${bkStepsHtml(parkingSteps(r, m.ticket))}
+    <div class="stub-perf" aria-hidden="true"></div>
+    <div class="stub-seatline">
+      <div class="stub-seat-code ${final ? '' : 'is-wish'} is-park" aria-hidden="true">${ICONS.car}</div>
+      <div class="stub-seat-note">
+        ${ref ? `<strong>Permit <span class="mono">${esc(ref)}</span></strong>` : ''}
+        ${r.plateNumber ? `<span>Vehicle <span class="mono">${esc(r.plateNumber)}</span></span>` : ''}
+        <span>${esc(note)}</span>
+      </div>
+    </div>
+    ${r.status === 'Pending' ? `<footer class="stub-actions"><button type="button" class="btn btn-ghost btn-sm" data-cancel-vapp="${esc(m.id)}">${ICONS.close}<span>Withdraw request</span></button></footer>` : ''}
+  </article>`;
+}
+
+/** A permit the desk issued without a matching request here. */
+function loosePermitHtml(p) {
+  const done = p.status === 'Collected';
+  return `<article class="stub stub-seat stub-park is-final">
+    <header class="stub-head">
+      <div>
+        <div class="stub-kicker">Stadium parking permit</div>
+        <div class="stub-title">${esc(p.matches && p.matches.length ? p.matches.join(', ') : 'All matches')}</div>
+        <div class="stub-when">${esc(venueShort(p.venue))}</div>
+      </div>
+      <span class="badge ${done ? 'badge-gray' : 'badge-green'}">${ICONS.check}${esc(done ? 'Collected' : 'Ready at the desk')}</span>
+    </header>
+    <div class="stub-perf" aria-hidden="true"></div>
+    <div class="stub-seatline">
+      <div class="stub-seat-code is-park" aria-hidden="true">${ICONS.car}</div>
+      <div class="stub-seat-note">
+        <strong>Permit <span class="mono">${esc(p.permitRef || '—')}</span></strong>
+        ${p.plateNumber ? `<span>Vehicle <span class="mono">${esc(p.plateNumber)}</span></span>` : ''}
+        <span>${esc(done ? 'Display the permit on your dashboard at the stadium car park.' : 'Collect the permit at the Media Desk.')}</span>
+      </div>
+    </div>
+  </article>`;
 }
 
 function openVappForm(matchId) {
@@ -1482,6 +1836,7 @@ function openVappForm(matchId) {
       <input class="input" id="vapp-phone-${id}" type="tel" autocomplete="tel" value="${esc(P.phone || '')}" placeholder="+966 …"></div>`}
     ${f.plate === 'hidden' ? '' : `<div class="field"><label for="vapp-plate-${id}">Vehicle plate${hint(f.plate)}</label>
       <input class="input mono" id="vapp-plate-${id}" maxlength="20" placeholder="Plate number"></div>`}
+    <p class="link-tk link-tk-wait">${ICONS.info}<span>This permit depends on your ${(P.ticketZone === 'PPP') ? 'pitch photo position' : 'Media Tribune seat'} for the same match. If AFC does not approve the seat, this parking request is rejected too.</span></p>
     ${hubNoteHtml('note.parking')}
     <div class="editor-actions">
       <button type="button" class="btn btn-ghost btn-sm" data-vapp-cancel>Cancel</button>

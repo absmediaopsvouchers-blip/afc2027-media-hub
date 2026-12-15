@@ -20,8 +20,15 @@ const press = {
 const photo = { ...press, accreditationNumber: 'ACR-700101', category: 'PHOTO' };
 const broadcaster = { ...press, accreditationNumber: 'ACR-700109', category: 'RTV' };
 
-function fresh(extra = {}) {
-  const db = new FakeFirestore({ ...meoSeed(NOW), ...extra });
+// Parking goes with the match ticket for the same match, so by default both
+// demo clients have a ticket request in for P01.
+const TICKETS = {
+  'ticketRequests/ACR-700103__P01': { clientId: 'ACR-700103', matchId: 'P01', zone: 'MT', status: 'Pending' },
+  'ticketRequests/ACR-700101__P01': { clientId: 'ACR-700101', matchId: 'P01', zone: 'PPP', status: 'Pending' },
+};
+
+function fresh(extra = {}, { tickets = true } = {}) {
+  const db = new FakeFirestore({ ...meoSeed(NOW), ...(tickets ? TICKETS : {}), ...extra });
   meoDb.__setDbForTests(db);
   return db;
 }
@@ -73,7 +80,43 @@ test('files the request MEO reads, in the portal\'s shape, with source hub', asy
   assert.equal(doc.country, 'Saudi Arabia');
   assert.equal(doc.status, 'Pending');
   assert.equal(doc.source, 'hub');
+  assert.deepEqual(doc.linkedTicket, { zone: 'MT', status: 'pending', requestId: 'ACR-700103__P01' }, 'the approver sees the ticket it depends on');
   await rejects(vapps.fileRequest(press, 'P01', {}, NOW), 'ALREADY_REQUESTED');
+});
+
+test('parking goes with the match ticket: none or declined is refused', async () => {
+  fresh({}, { tickets: false });
+  await rejects(vapps.fileRequest(press, 'P01', {}, NOW), 'NEEDS_TICKET');
+  await rejects(vapps.fileRequest(photo, 'P01', {}, NOW), 'NEEDS_TICKET');
+  const list = await vapps.listForClient(press, NOW);
+  assert.equal(list.ticketZone, 'MT');
+  assert.deepEqual(list.matches.find((m) => m.id === 'P01').ticket, { zone: 'MT', zoneName: 'Media Tribune', status: 'none' });
+
+  fresh({ 'ticketRequests/ACR-700103__P01': { clientId: 'ACR-700103', matchId: 'P01', zone: 'MT', status: 'Declined' } }, { tickets: false });
+  await rejects(vapps.fileRequest(press, 'P01', {}, NOW), 'TICKET_DECLINED');
+});
+
+test('an approved request or a held ticket counts; a released one does not', async () => {
+  const db = fresh({ 'ticketRequests/ACR-700103__P01': { clientId: 'ACR-700103', matchId: 'P01', zone: 'MT', status: 'Approved' } }, { tickets: false });
+  await vapps.fileRequest(press, 'P01', {}, NOW);
+  assert.equal((await db.doc('vappRequests/ACR-700103__P01').get()).data().linkedTicket.status, 'approved');
+
+  fresh({ 'ticketClaims/P01::KAS-PPP-P001': { clientId: 'ACR-700101', matchId: 'P01', zone: 'PPP', seatCode: 'KAS-PPP-P001', status: 'Approved' } }, { tickets: false });
+  const r = await vapps.listForClient(photo, NOW);
+  assert.deepEqual(r.matches.find((m) => m.id === 'P01').ticket, { zone: 'PPP', zoneName: 'pitch photo position', status: 'approved' });
+  await vapps.fileRequest(photo, 'P01', {}, NOW);
+
+  fresh({ 'ticketClaims/P01::KAS-MT-D001-A': { clientId: 'ACR-700103', matchId: 'P01', zone: 'MT', status: 'Released' } }, { tickets: false });
+  await rejects(vapps.fileRequest(press, 'P01', {}, NOW), 'NEEDS_TICKET');
+});
+
+test('quiet withdraw (with the ticket) never throws', async () => {
+  const db = fresh();
+  assert.equal(await vapps.withdrawRequest(press, 'P01', { quiet: true }), false);
+  await vapps.fileRequest(press, 'P01', {}, NOW);
+  assert.equal(await vapps.withdrawRequest(press, 'P01', { quiet: true }), true);
+  await db.doc('vappRequests/ACR-700103__P01').set({ clientId: 'ACR-700103', matchId: 'P01', status: 'Approved' });
+  assert.equal(await vapps.withdrawRequest(press, 'P01', { quiet: true }), false);
 });
 
 test('photographers are eligible; rights holders are not', async () => {

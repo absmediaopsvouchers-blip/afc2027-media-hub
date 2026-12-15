@@ -640,3 +640,118 @@ button.seat { cursor: pointer; }
 /* ---- My Hub profile: where corrections are made ------------------------- */
 .hub-help { display: flex; gap: 8px; margin: 14px 0 0; padding: 12px 14px; border-radius: 12px; background: #fff; border: 1px solid var(--line); color: var(--ink-2); font-size: .9rem; }
 .hub-help svg { width: 18px; height: 18px; flex: none; margin-top: 2px; color: var(--navy); }
+
+/* ---- Bookings overview (Tickets + Parking) --------------------------------
+   One filter bar with counts, then: confirmed, in review, open, opening soon,
+   closed. The same shapes on both tabs so a client reads them the same way. */
+.bk-seg { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 4px 0 14px; padding: 4px; border-radius: 14px; background: #fff; border: 1px solid var(--line); }
+.bk-seg-btn {
+  --tone: var(--navy);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+  min-height: 56px; padding: 6px 4px; border: 0; border-radius: 10px; background: none; cursor: pointer;
+  font: inherit; color: var(--muted);
+}
+.bk-seg-btn b { font-family: var(--font-display); font-size: 1.35rem; line-height: 1; color: var(--tone); }
+.bk-seg-btn span { font-size: .74rem; font-weight: 700; letter-spacing: .02em; }
+.bk-seg-btn.bk-open { --tone: #047857; }
+.bk-seg-btn.bk-submitted { --tone: #b45309; }
+.bk-seg-btn.bk-approved { --tone: var(--gold-press); }
+.bk-seg-btn.active { background: var(--navy); color: #fff; box-shadow: inset 0 0 0 1.5px var(--gold); }
+.bk-seg-btn.active b { color: #fff; }
+.bk-seg-btn:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+
+.bk-sec { margin: 0 0 18px; }
+.bk-h { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-family: var(--font-display); font-size: 1.05rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--ink); }
+.bk-count { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; padding: 0 7px; border-radius: 999px; background: #E2E5EC; color: var(--ink-2); font-family: var(--font); font-size: .75rem; font-weight: 800; letter-spacing: 0; }
+.bk-empty { margin: 0; padding: 16px; border: 1px dashed var(--line); border-radius: 14px; color: var(--muted); font-size: .9rem; background: rgba(255, 255, 255, .6); }
+
+/* compact rows for "opening soon" and "closed" */
+.bk-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.bk-row { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border-radius: 14px; background: #fff; border: 1px solid var(--line); }
+.bk-row-ico { flex: none; width: 34px; height: 34px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; background: #EEF0F5; color: var(--muted); }
+.bk-row-ico svg { width: 18px; height: 18px; }
+.bk-row-soon .bk-row-ico { background: var(--gold-soft); color: var(--gold-text); }
+.bk-row-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.bk-row-k { font-size: .72rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.bk-row-t { font-weight: 700; color: var(--ink); }
+.bk-row-s { font-size: .86rem; color: var(--ink-2); }
+.bk-row-n { font-size: .82rem; font-weight: 600; color: var(--muted); margin-top: 2px; }
+.bk-row-soon .bk-row-n { color: var(--gold-text); }
+.bk-closed { margin: 0 0 18px; }
+.bk-closed > summary { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; font-weight: 700; color: var(--muted); list-style: none; }
+.bk-closed > summary::-webkit-details-marker { display: none; }
+.bk-closed > summary::before { content: '▸'; transition: transform .15s; }
+.bk-closed[open] > summary::before { transform: rotate(90deg); }
+.bk-closed-note { margin: 8px 2px 0; font-size: .84rem; color: var(--muted); }
+
+/* progress: requested → AFC's decision → collect */
+.bk-steps { list-style: none; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; margin: 0; padding: 0 16px 14px; counter-reset: s; }
+.bk-step { position: relative; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 4px; padding: 0 4px; }
+.bk-step::before { content: ''; position: absolute; top: 11px; inset-inline-end: 50%; width: 100%; height: 2px; background: var(--line); z-index: 0; }
+.bk-step:first-child::before { display: none; }
+.bk-step.is-done::before, .bk-step.is-now::before, .bk-step.is-fail::before { background: var(--turf); }
+.bk-step.is-fail::before { background: var(--signal); }
+.bk-dot { position: relative; z-index: 1; width: 24px; height: 24px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: #fff; border: 2px solid var(--line); color: #fff; }
+.bk-dot svg { width: 13px; height: 13px; }
+.bk-step.is-done .bk-dot { background: var(--turf); border-color: var(--turf); }
+.bk-step.is-fail .bk-dot { background: var(--signal); border-color: var(--signal); }
+.bk-step.is-now .bk-dot { border-color: #d97706; box-shadow: 0 0 0 4px rgba(217, 119, 6, .15); }
+.bk-step.is-now .bk-dot::after { content: ''; width: 8px; height: 8px; border-radius: 50%; background: #d97706; }
+.stub.is-final .bk-step.is-now .bk-dot { border-color: var(--gold-press); box-shadow: 0 0 0 4px rgba(196, 162, 76, .2); }
+.stub.is-final .bk-step.is-now .bk-dot::after { background: var(--gold-press); }
+.bk-step-l { font-size: .78rem; font-weight: 700; color: var(--ink); line-height: 1.2; }
+.bk-step.is-todo .bk-step-l { color: var(--muted); font-weight: 600; }
+.bk-step.is-fail .bk-step-l { color: var(--signal); }
+.bk-step-s { font-size: .7rem; color: var(--muted); line-height: 1.2; }
+
+.bk-when { display: inline-flex; align-items: center; gap: 5px; margin-top: 6px; padding: 3px 9px; border-radius: 999px; background: #EEF0F5; color: var(--ink-2); font-size: .78rem; font-weight: 700; }
+.bk-when svg { width: 13px; height: 13px; }
+.bk-when.is-soon { background: var(--gold-soft); color: var(--gold-text); }
+.mcard-note.is-urgent { color: #b45309; font-weight: 700; display: inline-flex; align-items: center; gap: 5px; }
+.mcard-note.is-urgent svg { width: 14px; height: 14px; }
+.mcard .row-full .panel { margin-top: 12px; }
+
+.stub.is-final { border-color: var(--gold-line); box-shadow: 0 2px 14px rgba(20, 29, 99, .07); }
+.stub.is-declined { opacity: .85; }
+.stub.is-declined .stub-title { color: var(--ink-2); }
+.stub-seat-code.is-park { min-width: 72px; display: inline-flex; align-items: center; justify-content: center; padding: 12px; }
+.stub-seat-code.is-park svg { width: 36px; height: 36px; color: var(--gold); }
+.stub-seat-code.is-park.is-wish svg { color: var(--muted); }
+
+/* Wallet buttons: black, like the wallets' own "Add to" badges */
+.wallet-row { display: flex; flex-wrap: wrap; gap: 10px; padding: 0 16px 16px; }
+.wallet-btn {
+  flex: 1 1 170px; display: inline-flex; align-items: center; justify-content: center; gap: 10px;
+  min-height: 48px; padding: 6px 16px; border: 0; border-radius: 12px; cursor: pointer;
+  background: #000; color: #fff; font: inherit; font-weight: 600; font-size: 1rem; text-align: start; line-height: 1.05;
+}
+.wallet-btn small { display: block; font-size: .68rem; font-weight: 500; opacity: .85; }
+.wallet-btn[disabled] { opacity: .6; cursor: progress; }
+.wallet-btn:focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
+.wallet-glyph { display: inline-flex; width: 26px; height: 26px; }
+.wallet-glyph svg { width: 26px; height: 26px; }
+.wallet-apple .wallet-glyph { color: #fff; }
+.wallet-google .wallet-glyph { color: #8ab4f8; }
+
+@media (max-width: 340px) {
+  .bk-seg-btn span { font-size: .68rem; }
+  .bk-step-s { display: none; }
+}
+/* Once on, the ticket-alerts card shrinks to one line: it has done its job. */
+#talert-card.push-on { padding: 8px 12px; gap: 10px; }
+#talert-card.push-on .push-toggle-icon { width: 30px; height: 30px; border-radius: 9px; }
+#talert-card.push-on .push-toggle-sub { display: none; }
+#talert-card.push-on .push-toggle-btn { min-height: 36px; padding: 6px 12px; }
+
+/* Parking ↔ match ticket: the rule at the top, and each match's ticket status */
+.park-rule { display: flex; gap: 12px; align-items: flex-start; margin: 0 0 14px; padding: 12px 14px; border-radius: 14px; background: var(--gold-soft); border: 1px solid var(--gold-line); color: var(--ink-2); font-size: .88rem; line-height: 1.4; }
+.park-rule strong { display: block; color: var(--ink); font-size: .95rem; margin-bottom: 2px; }
+.park-rule-ico { flex: none; width: 34px; height: 34px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; background: var(--navy); color: var(--gold); }
+.park-rule-ico svg { width: 18px; height: 18px; }
+.link-tk { display: flex; align-items: flex-start; gap: 7px; margin: 10px 0 0; font-size: .86rem; font-weight: 600; line-height: 1.35; }
+.link-tk svg { flex: none; width: 16px; height: 16px; margin-top: 1px; }
+.link-tk-ok { color: #047857; }
+.link-tk-wait { color: #92400e; }
+.link-tk-no { color: var(--signal); }
+.link-tk-need { color: var(--ink-2); }
+.panel .link-tk { margin: 0 0 12px; font-weight: 500; }
