@@ -429,6 +429,7 @@ ALTER TABLE transport ADD COLUMN IF NOT EXISTS departures_json        TEXT NOT N
 -- A browser subscription may belong to a signed-in My Hub client, so alerts
 -- about that client's match tickets reach only their own devices.
 ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS accreditation_number TEXT;
+ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS follows JSONB NOT NULL DEFAULT '[]'::jsonb;
 CREATE INDEX IF NOT EXISTS idx_push_subs_acr ON push_subscriptions (accreditation_number);
 
 -- One row per alert sent ('open:M15:PRE-0412', 'decision:M15:PRE-0412:Approved'),

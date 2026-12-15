@@ -91,6 +91,10 @@ const state = {
   news: [], // last-loaded news list (for attachment lookups)
   transport: [], // last-loaded shuttle routes (with timetable + service status)
   training: [], // last-loaded training-site sessions
+  press: [], // last-loaded press conferences
+  fixtures: [], // the public match schedule (for the filters and match follows)
+  follows: [], // routes, teams, sites, matches this browser follows
+  filters: {}, // per-page filter choices (kept in localStorage)
   pushEndpoint: '', // this browser's push endpoint, when it has one
   trackedDepartures: new Map(), // "routeId|departureId" -> subscription row
   newsDeepLinkId: null, // article id to scroll to/highlight, set from a #news?article=ID hash
@@ -436,42 +440,111 @@ function errorHtml(msg) { return `<div class="alert alert-error">${ICONS.alert}<
    ========================================================================== */
 
 async function renderPress() {
-  view().innerHTML = pageHeadT('press.title', 'press.sub') + loadingHtml();
+  const head = pageHeadT('press.title', 'press.sub');
+  view().innerHTML = head + loadingHtml();
   let list;
   try { list = await API.get('/press-conferences'); }
-  catch (e) { view().innerHTML = pageHeadT('press.title', 'press.sub') + errorHtml(e.message); return; }
+  catch (e) { view().innerHTML = head + errorHtml(e.message); return; }
+  // The training timetable and the match list are sections of this page, not
+  // the page: either failing leaves the press conferences on screen.
+  const [training] = await Promise.all([
+    API.get('/training-schedule').catch(() => []),
+    loadFixtures(),
+    loadFollows(),
+  ]);
+  // The visitor may have moved to another tab while this loaded.
+  if (state.tab !== 'press') return;
+  state.press = list || [];
+  state.training = training || [];
+  paintPress();
+}
 
-  let html = pageHeadT('press.title', 'press.sub');
-  if (!list.length) {
-    // Still show the training schedule: the two belong together, and one being
-    // empty is no reason to hide the other.
-    view().innerHTML = html + emptyHtmlT('press.empty') + await trainingSectionHtml();
-    return;
+/* ---- PCR filters: team, site, match, followed only ------------------------- */
+
+function pressTeams() {
+  const all = [
+    ...state.press.map((p) => p.team),
+    ...state.training.map((s) => s.teamName),
+    ...state.fixtures.flatMap((m) => m.teams || []),
+  ];
+  return uniqueSorted(all.filter((t) => t && !/^tbc$/i.test(String(t).trim())));
+}
+
+function pressSites() {
+  const rooms = uniqueSorted(state.press.map((p) => p.room).filter(Boolean))
+    .map((r) => ({ value: 'room:' + r, label: r, group: 'Press rooms' }));
+  const used = new Set(state.training.map((s) => s.locationId));
+  const grounds = (state.locations || []).filter((l) => used.has(l.id) || l.type === 'Training')
+    .map((l) => ({ value: l.id, label: l.name, group: 'Training sites' }));
+  return [...rooms, ...grounds];
+}
+
+function pressItem(kind, x) {
+  return kind === 'pc'
+    ? { date: x.date, teams: [x.team].filter(Boolean), sites: x.room ? ['room:' + x.room] : [] }
+    : { date: x.date, teams: [x.teamName].filter(Boolean), sites: x.locationId ? [x.locationId] : [] };
+}
+
+/** Whether a press conference / training session passes the chosen filters. */
+function pressPasses(kind, x, f) {
+  const it = pressItem(kind, x);
+  if (f.team && !it.teams.some((t) => sameText(t, f.team))) return false;
+  if (f.site && !it.sites.includes(f.site)) return false;
+  if (f.match) {
+    const m = state.fixtures.find((y) => y.id === f.match);
+    if (!m || !matchCoversDay(m, it)) return false;
   }
+  if (f.followed && !state.follows.some((fl) => followCoversItem(fl, it))) return false;
+  return true;
+}
 
-  const byDate = {};
-  for (const pc of list) (byDate[pc.date] = byDate[pc.date] || []).push(pc);
+function paintPress() {
+  const f = getFilters('press');
+  const sites = pressSites();
+  const head = pageHeadT('press.title', 'press.sub');
+  const bar = filterBarHtml('press', [
+    { name: 'team', label: 'Team', all: 'All teams', options: pressTeams().map((t) => ({ value: t, label: t })) },
+    { name: 'site', label: 'Site', all: 'All sites', options: sites },
+    { name: 'match', label: 'Match', all: 'All matches', options: fixtureOptions() },
+  ], f, [
+    f.team && { kind: 'team', key: f.team, label: f.team, text: 'team' },
+    f.site && { kind: 'site', key: f.site, label: (sites.find((s) => s.value === f.site) || {}).label || f.site, text: 'site' },
+    f.match && { kind: 'match', key: f.match, label: fixtureLabel(state.fixtures.find((m) => m.id === f.match)), text: 'match' },
+  ]);
 
-  for (const date of Object.keys(byDate).sort()) {
-    html += `<div class="day-group">
-      ${dayHeading(date)}
-      <div class="card card-gold">`;
-    for (const pc of byDate[date]) {
-      const badge = STATUS_BADGE[pc.status] || 'badge-gray';
-      html += `<div class="pc">
-        <div class="pc-time">${esc(pc.time || '—')}</div>
-        <div class="pc-main">
-          <div class="pc-team">${bi(pc, 'team')}</div>
-          <div class="pc-meta">${bi(pc, 'room')}</div>
-          ${pc.note ? `<div class="pc-note">${bi(pc, 'note')}</div>` : ''}
-          ${langChips(pc.languages)}
-        </div>
-        <span class="badge ${badge}"><span class="dot"></span>${esc(pc.status)}</span>
-      </div>`;
+  const pcs = state.press.filter((p) => pressPasses('pc', p, f));
+  const sessions = state.training.filter((s) => pressPasses('trs', s, f));
+  const filtered = !!(f.team || f.site || f.match || f.followed);
+
+  let html = head + bar + alertsStripHtml();
+  if (!state.press.length) html += emptyHtmlT('press.empty');
+  else if (!pcs.length) html += filtered ? emptyHtml('No press conferences match these filters.') : emptyHtmlT('press.empty');
+  else {
+    const byDate = {};
+    for (const pc of pcs) (byDate[pc.date] = byDate[pc.date] || []).push(pc);
+    for (const date of Object.keys(byDate).sort()) {
+      html += `<div class="day-group">
+        ${dayHeading(date)}
+        <div class="card card-gold">`;
+      for (const pc of byDate[date]) {
+        const badge = STATUS_BADGE[pc.status] || 'badge-gray';
+        html += `<div class="pc">
+          <div class="pc-time">${esc(pc.time || '—')}</div>
+          <div class="pc-main">
+            <div class="pc-team">${bi(pc, 'team')}</div>
+            <div class="pc-meta">${bi(pc, 'room')}</div>
+            ${pc.note ? `<div class="pc-note">${bi(pc, 'note')}</div>` : ''}
+            ${langChips(pc.languages)}
+          </div>
+          <span class="badge ${badge}"><span class="dot"></span>${esc(pc.status)}</span>
+        </div>`;
+      }
+      html += `</div></div>`;
     }
-    html += `</div></div>`;
   }
-  view().innerHTML = html + await trainingSectionHtml();
+  html += trainingSectionHtml(sessions, filtered);
+  view().innerHTML = html;
+  wireFilterBar('press', paintPress);
 }
 
 /* ---- training-site schedule (shown under the press conferences) ----------- */
@@ -485,26 +558,20 @@ const TRAINING_ACCESS_BADGE = {
 
 /**
  * The training timetable, grouped by day like the press conferences above it.
- * Returns '' when nothing is published, so the press view can append it
- * unconditionally. A fetch failure is silent for the same reason: the press
- * schedule is the page, and this is a section of it.
+ * Returns '' when nothing is published (and no filter hid it), so the press
+ * view can append it unconditionally.
  */
-async function trainingSectionHtml() {
-  let list;
-  try { list = await API.get('/training-schedule'); }
-  catch (e) { return ''; }
-  state.training = list || [];
+function trainingSectionHtml(list, filtered) {
   if (!state.training.length) return '';
-
   const venueName = (id) => {
     const v = (state.locations || []).find((x) => x.id === id);
     return v ? v.name : '';
   };
+  let html = `<div class="section-label">${tHtml('training.title')}</div>`;
+  if (!list.length) return filtered ? html + emptyHtml('No training sessions match these filters.') : '';
 
   const byDate = {};
-  for (const s of state.training) (byDate[s.date] = byDate[s.date] || []).push(s);
-
-  let html = `<div class="section-label">${tHtml('training.title')}</div>`;
+  for (const s of list) (byDate[s.date] = byDate[s.date] || []).push(s);
   for (const date of Object.keys(byDate).sort()) {
     html += `<div class="day-group">${dayHeading(date)}<div class="card card-gold">`;
     for (const s of byDate[date]) {
@@ -526,6 +593,226 @@ async function trainingSectionHtml() {
     html += `</div></div>`;
   }
   return html;
+}
+
+/* =============================================================================
+   Follows + filters (shared by the press and shuttle pages)
+   -----------------------------------------------------------------------------
+   A browser follows routes, teams, sites and matches; the server sends a push
+   alert before each followed item starts (src/follow-alerts.js). Follows sit
+   on this browser's push subscription, so no sign-in is needed. The rules for
+   what a follow covers mirror followCovers() on the server.
+   ========================================================================== */
+
+const FOLLOW_LEAD_KEY = 'mh.followLead';
+const FOLLOW_LEADS = [15, 30, 60, 120];
+
+function sameText(a, b) { return String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase(); }
+function uniqueSorted(list) {
+  const seen = new Map();
+  for (const v of list) { const k = String(v).trim().toLowerCase(); if (k && !seen.has(k)) seen.set(k, String(v).trim()); }
+  return [...seen.values()].sort((a, b) => a.localeCompare(b));
+}
+
+/** The location a free-text place name means (a route's "to", a match venue). */
+function siteIdFor(name) {
+  // MEO venue names carry the venue code: '[KAS] King Abdullah Sports City'.
+  const n = String(name || '').replace(/^\[[^\]]*\]\s*/, '').trim().toLowerCase();
+  if (!n) return '';
+  const locs = state.locations || [];
+  const nm = (l) => String(l.name || '').trim().toLowerCase();
+  const hit = locs.find((l) => nm(l) === n) || locs.find((l) => nm(l) && (n.includes(nm(l)) || nm(l).includes(n)));
+  return hit ? hit.id : '';
+}
+
+async function loadFixtures() {
+  if (state.fixturesLoaded) return state.fixtures;
+  try { state.fixtures = (await API.get('/fixtures')) || []; state.fixturesLoaded = true; }
+  catch (e) { state.fixtures = []; }
+  return state.fixtures;
+}
+
+function fixtureLabel(m) {
+  if (!m) return '';
+  const day = (() => { try { const [y, mo, d] = m.date.split('-').map(Number); return new Date(y, mo - 1, d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }); } catch (e) { return m.date; } })();
+  return `${m.matchNumber ? 'M' + m.matchNumber + ' · ' : ''}${(m.teams || []).join(' v ') || 'TBC'} · ${day}${m.kickoffTime ? ' ' + m.kickoffTime : ''}`;
+}
+function fixtureOptions() { return state.fixtures.map((m) => ({ value: m.id, label: fixtureLabel(m) })); }
+
+/** A match covers its teams' items on the day before and the day of the match. */
+function matchCoversDay(m, it) {
+  const days = [m.date, addDays(m.date, -1)];
+  return days.includes(it.date) && it.teams.some((t) => (m.teams || []).some((mt) => sameText(mt, t)));
+}
+
+/** Whether a follow covers an item: { date, teams, sites, routeId? }. */
+function followCoversItem(f, it) {
+  if (f.kind === 'route') return !!it.routeId && sameText(it.routeId, f.key);
+  if (f.kind === 'team') return it.teams.some((t) => sameText(t, f.key));
+  if (f.kind === 'site') return it.sites.some((s) => sameText(s, f.key));
+  if (f.kind === 'match') {
+    const m = state.fixtures.find((x) => sameText(x.id, f.key));
+    if (!m) return false;
+    if (it.routeId) { const site = siteIdFor(m.venueName); return !!site && it.sites.includes(site); }
+    return matchCoversDay(m, it);
+  }
+  return false;
+}
+
+function followLead() {
+  const n = Number(localStorage.getItem(FOLLOW_LEAD_KEY));
+  return FOLLOW_LEADS.includes(n) ? n : 30;
+}
+
+/** The follows this browser holds. Silent on failure: the pages work without. */
+async function loadFollows() {
+  state.follows = [];
+  if (!remindersPossible()) return;
+  let sub = null;
+  try { sub = await PushMgr.current(); } catch (e) { sub = null; }
+  if (!sub || !sub.endpoint) return;
+  state.pushEndpoint = sub.endpoint;
+  try {
+    const r = await API.get('/follows?endpoint=' + encodeURIComponent(state.pushEndpoint));
+    state.follows = (r && r.follows) || [];
+  } catch (e) { /* follows are an extra on top of the page */ }
+}
+
+function isFollowing(kind, key) { return (state.follows || []).some((f) => f.kind === kind && sameText(f.key, key)); }
+
+async function saveFollows(next) {
+  if (!state.pushEndpoint) {
+    const sub = await PushMgr.subscribe();
+    state.pushEndpoint = sub.endpoint;
+  }
+  const r = await API.put('/follows', { endpoint: state.pushEndpoint, follows: next });
+  state.follows = (r && r.follows) || [];
+}
+
+async function toggleFollow(kind, key, label, repaint) {
+  const on = isFollowing(kind, key);
+  try {
+    if (on) {
+      await saveFollows(state.follows.filter((f) => !(f.kind === kind && sameText(f.key, key))));
+      toast(`Stopped following ${label}.`, 'success');
+    } else {
+      await saveFollows([...(state.follows || []), { kind, key, label, leadMinutes: followLead() }]);
+      toast(`Following ${label}. We'll alert you ${followLead()} minutes before it starts.`, 'success');
+    }
+  } catch (e) {
+    toast((e && e.message) || 'Could not change what you follow.', 'error');
+  }
+  repaint();
+}
+
+const FOLLOW_KIND_LABEL = { route: 'Route', team: 'Team', site: 'Site', match: 'Match' };
+
+/** The follow button for one item (route card, chosen team/site/match). */
+function followBtnHtml(kind, key, label, text) {
+  if (!remindersPossible()) return '';
+  const on = isFollowing(kind, key);
+  return `<button type="button" class="btn btn-sm follow-btn ${on ? 'btn-primary' : 'btn-ghost'}"
+      data-follow="${esc(kind)}" data-fkey="${esc(key)}" data-flabel="${esc(label)}" aria-pressed="${on ? 'true' : 'false'}"
+      title="${on ? 'Stop the alerts for this ' + esc(text) : 'Get a push alert before this ' + esc(text) + ' starts'}">
+    ${on ? ICONS.bell : ICONS.bellOff}<span>${on ? 'Following ' : 'Follow '}${esc(text)}</span>
+  </button>`;
+}
+
+/** What this browser follows, with the reminder time — or how to start. */
+function alertsStripHtml() {
+  if (!remindersPossible()) return '';
+  const list = state.follows || [];
+  const lead = followLead();
+  if (!list.length) {
+    return `<div class="follow-strip is-empty">${ICONS.bell}<span>Choose a team, site, match or route and tap <b>Follow</b> to get a push alert before it starts.</span></div>`;
+  }
+  return `<div class="follow-strip">
+    <div class="follow-strip-h">${ICONS.bell}<span>Your alerts</span>
+      <label class="follow-lead">Alert me
+        <select id="follow-lead">${FOLLOW_LEADS.map((n) => `<option value="${n}"${n === lead ? ' selected' : ''}>${n < 60 ? n + ' min' : (n / 60) + ' h'}</option>`).join('')}</select>
+        before</label>
+    </div>
+    <div class="follow-chips">${list.map((f) => `<span class="follow-chip"><span class="k">${esc(FOLLOW_KIND_LABEL[f.kind] || f.kind)}</span>${esc(f.label || f.key)}
+      <button type="button" class="follow-x" data-unfollow="${esc(f.kind)}" data-fkey="${esc(f.key)}" data-flabel="${esc(f.label || f.key)}" aria-label="Stop following ${esc(f.label || f.key)}">${ICONS.close}</button></span>`).join('')}</div>
+  </div>`;
+}
+
+function getFilters(page) {
+  state.filters = state.filters || {};
+  if (!state.filters[page]) {
+    try { state.filters[page] = JSON.parse(localStorage.getItem('mh.filter.' + page) || '{}') || {}; }
+    catch (e) { state.filters[page] = {}; }
+  }
+  return state.filters[page];
+}
+function setFilter(page, name, value) {
+  const f = getFilters(page);
+  if (value) f[name] = value; else delete f[name];
+  try { localStorage.setItem('mh.filter.' + page, JSON.stringify(f)); } catch (e) { /* private mode */ }
+}
+
+/**
+ * Dropdown filters, a "followed only" switch, and a follow button for each
+ * thing chosen. A stored choice that no longer exists is dropped.
+ */
+function filterBarHtml(page, selects, f, followables) {
+  for (const s of selects) {
+    if (f[s.name] && !s.options.some((o) => o.value === f[s.name])) setFilter(page, s.name, '');
+  }
+  const sel = (s) => {
+    if (!s.options.length) return '';
+    let opts = `<option value="">${esc(s.all)}</option>`;
+    let group = null;
+    for (const o of s.options) {
+      if (o.group !== group) { if (group) opts += '</optgroup>'; group = o.group || null; if (group) opts += `<optgroup label="${esc(group)}">`; }
+      opts += `<option value="${esc(o.value)}"${f[s.name] === o.value ? ' selected' : ''}>${esc(o.label)}</option>`;
+    }
+    if (group) opts += '</optgroup>';
+    return `<label class="filter-field"><span>${esc(s.label)}</span><select data-filter="${esc(s.name)}">${opts}</select></label>`;
+  };
+  const any = selects.some((s) => f[s.name]) || f.followed;
+  const follows = (followables || []).filter(Boolean).map((x) => followBtnHtml(x.kind, x.key, x.label, x.text)).join('');
+  return `<div class="filter-bar" role="group" aria-label="Filters">
+    <div class="filter-row">
+      ${selects.map(sel).join('')}
+      ${remindersPossible() ? `<label class="filter-check"><input type="checkbox" data-filter-followed${f.followed ? ' checked' : ''}> Followed only</label>` : ''}
+      ${any ? '<button type="button" class="btn btn-sm btn-ghost filter-clear" data-filter-clear>Clear</button>' : ''}
+    </div>
+    ${follows ? `<div class="filter-follows">${follows}</div>` : ''}
+  </div>`;
+}
+
+function wireFilterBar(page, repaint) {
+  const v = view();
+  v.querySelectorAll('[data-filter]').forEach((el) => el.addEventListener('change', () => {
+    setFilter(page, el.dataset.filter, el.value); repaint();
+  }));
+  const fol = v.querySelector('[data-filter-followed]');
+  if (fol) fol.addEventListener('change', () => { setFilter(page, 'followed', fol.checked ? '1' : ''); repaint(); });
+  const clr = v.querySelector('[data-filter-clear]');
+  if (clr) clr.addEventListener('click', () => {
+    state.filters[page] = {};
+    try { localStorage.removeItem('mh.filter.' + page); } catch (e) { /* ignore */ }
+    repaint();
+  });
+  v.querySelectorAll('[data-follow]').forEach((b) => b.addEventListener('click', () => {
+    b.disabled = true;
+    toggleFollow(b.dataset.follow, b.dataset.fkey, b.dataset.flabel, repaint);
+  }));
+  v.querySelectorAll('[data-unfollow]').forEach((b) => b.addEventListener('click', () => {
+    b.disabled = true;
+    toggleFollow(b.dataset.unfollow, b.dataset.fkey, b.dataset.flabel, repaint);
+  }));
+  const lead = v.querySelector('#follow-lead');
+  if (lead) lead.addEventListener('change', async () => {
+    const n = Number(lead.value);
+    try { localStorage.setItem(FOLLOW_LEAD_KEY, String(n)); } catch (e) { /* ignore */ }
+    try {
+      await saveFollows(state.follows.map((x) => ({ ...x, leadMinutes: n })));
+      toast(`Alerts now come ${n < 60 ? n + ' minutes' : n / 60 + ' hour' + (n > 60 ? 's' : '')} before.`, 'success');
+    } catch (e) { toast((e && e.message) || 'Could not change the alert time.', 'error'); }
+    repaint();
+  });
 }
 
 /* =============================================================================
@@ -733,23 +1020,78 @@ async function renderTransport() {
 
   if (!list.length) { view().innerHTML = head + emptyHtmlT('transport.empty'); return; }
   state.transport = list;
-  // Read the reminders this browser already holds BEFORE painting, so a
-  // tracked departure never renders as untracked and then flips.
-  await loadTrackedDepartures();
+  // Read the reminders and follows this browser already holds BEFORE painting,
+  // so a tracked departure never renders as untracked and then flips.
+  await Promise.all([loadTrackedDepartures(), loadFixtures(), loadFollows()]);
+  if (state.tab !== 'transport') return; // moved to another tab meanwhile
+  paintTransport();
+}
+
+/** A route as the follow rules see it: where it goes, running today. */
+function routeItem(r) {
+  const site = siteIdFor(r.to);
+  return { routeId: r.id, date: refToday(), teams: [], sites: site ? [site] : [] };
+}
+
+function transportSites() {
+  const seen = new Map();
+  for (const r of state.transport) {
+    if (!r.to) continue;
+    const id = siteIdFor(r.to) || 'to:' + r.to;
+    if (!seen.has(id)) seen.set(id, { value: id, label: r.to, group: r.type === 'Training' ? 'Training sites' : 'Stadiums' });
+  }
+  return [...seen.values()].sort((a, b) => (a.group + a.label).localeCompare(b.group + b.label));
+}
+
+function routeSiteKey(r) { return siteIdFor(r.to) || 'to:' + r.to; }
+
+function routePasses(r, f) {
+  if (f.type && r.type !== f.type) return false;
+  if (f.site && routeSiteKey(r) !== f.site) return false;
+  if (f.match) {
+    const m = state.fixtures.find((x) => x.id === f.match);
+    if (!m) return false;
+    const site = siteIdFor(m.venueName);
+    const hit = site ? routeSiteKey(r) === site : sameText(r.to, m.venueName);
+    if (!hit) return false;
+  }
+  if (f.followed && !state.follows.some((fl) => followCoversItem(fl, routeItem(r)))) return false;
+  return true;
+}
+
+function paintTransport() {
+  const f = getFilters('transport');
+  const head = pageHeadT('transport.title', 'transport.sub');
+  const sites = transportSites();
+  const types = uniqueSorted(state.transport.map((r) => r.type).filter(Boolean));
+  const siteLabel = (sites.find((s) => s.value === f.site) || {}).label || '';
+  const bar = filterBarHtml('transport', [
+    { name: 'type', label: 'Service', all: 'All shuttles', options: types.length > 1 ? types.map((t) => ({ value: t, label: t === 'Stadium' ? 'Stadium shuttles' : t === 'Training' ? 'Training-site shuttles' : t })) : [] },
+    { name: 'site', label: 'Site', all: 'All sites', options: sites },
+    { name: 'match', label: 'Match', all: 'All matches', options: fixtureOptions() },
+  ], f, [
+    // A site follow only means something for a known place (the alerts match by location).
+    f.site && !f.site.startsWith('to:') && { kind: 'site', key: f.site, label: siteLabel, text: 'site' },
+    f.match && { kind: 'match', key: f.match, label: fixtureLabel(state.fixtures.find((m) => m.id === f.match)), text: 'match' },
+  ]);
 
   const sections = [
     { type: 'Stadium', key: 'transport.stadium' },
     { type: 'Training', key: 'transport.training' },
   ];
-  let html = head;
+  let html = head + bar + alertsStripHtml();
+  let shown = 0;
   for (const s of sections) {
-    const routes = list.filter((r) => r.type === s.type);
+    const routes = state.transport.filter((r) => r.type === s.type && routePasses(r, f));
     if (!routes.length) continue;
+    shown += routes.length;
     html += `<div class="section-label">${tHtml(s.key)}</div><div class="grid grid-auto">`;
     for (const r of routes) html += routeCardHtml(r);
     html += '</div>';
   }
+  if (!shown) html += emptyHtml('No shuttle routes match these filters.');
   view().innerHTML = html;
+  wireFilterBar('transport', paintTransport);
   wireDepartureButtons();
 }
 
@@ -765,6 +1107,7 @@ function routeCardHtml(r) {
     <div class="route-status">
       <span class="badge ${statusBadge}"><span class="dot"></span>${tHtml('transport.status.' + status)}</span>
       ${disrupted && r.statusNote ? `<span class="route-status-note">${esc(r.statusNote)}</span>` : ''}
+      ${followBtnHtml('route', r.id, r.route, 'route')}
     </div>
     <div class="route-path"><span class="stop">${bi(r, 'from')}</span><span class="arrow">${ICONS.arrow}</span><span class="stop">${bi(r, 'to')}</span></div>
     <div class="route-freq">${ICONS.refresh}${bi(r, 'frequency')}</div>
@@ -805,7 +1148,7 @@ async function loadTrackedDepartures() {
   state.pushEndpoint = sub.endpoint;
   try {
     const rows = await API.get('/transport/subscriptions?endpoint='
-      + encodeURIComponent(state.pushEndpoint) + '&date=' + encodeURIComponent(todayRef()));
+      + encodeURIComponent(state.pushEndpoint) + '&date=' + encodeURIComponent(refToday()));
     for (const row of rows || []) state.trackedDepartures.set(trackKey(row.routeId, row.departureId), row);
   } catch (e) { /* reminders are an enhancement — never block the timetable */ }
 }
@@ -871,7 +1214,7 @@ async function toggleDepartureReminder(routeId, departureId, btn) {
         endpoint: state.pushEndpoint,
         routeId,
         departureId,
-        date: todayRef(),
+        date: refToday(),
         leadMinutes: 15,
       });
       state.trackedDepartures.set(key, row);

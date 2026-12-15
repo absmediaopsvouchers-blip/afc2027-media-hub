@@ -29,6 +29,8 @@
  *     POST   /api/push/unsubscribe           remove a push subscription
  *     GET·POST /api/transport/subscriptions  track a shuttle departure for pre-departure push
  *     DELETE /api/transport/subscriptions/:id  stop tracking (scoped by push endpoint)
+ *     GET /api/fixtures                       the public match schedule, from today on
+ *     GET·PUT /api/follows                    routes, teams, sites, matches this browser follows
  *
  *   CLIENT HUB  (require x-client-token header — issued by /api/auth/login)
  *     POST   /api/me/password               set a password (first sign-in, or after an admin reset)
@@ -72,6 +74,7 @@ const store = require('./store');
 const push = require('./push');
 const meoAuth = require('./meo-auth');
 const meoTickets = require('./meo-tickets');
+const followAlerts = require('./follow-alerts');
 const meoVapps = require('./meo-vapps');
 const meoVouchers = require('./meo-vouchers');
 const meoSummary = require('./meo-summary');
@@ -319,7 +322,6 @@ function sanitizeDepartures(raw) {
 async function notifyRouteStatus(route, status, note) {
   const subs = await store.listSubscriptionsForRoute(route.id, todayInTz());
   const pending = subs.filter((s) => s.lastNotifiedStatus !== status);
-  if (!pending.length) return { sent: 0, failed: 0, total: 0 };
   const browsers = new Map((await store.listPushSubscriptions()).map((p) => [p.endpoint, p]));
   let sent = 0;
   let failed = 0;
@@ -341,7 +343,22 @@ async function notifyRouteStatus(route, status, note) {
     // missed alert.
     await store.markDepartureSubscriptionNotified(s.id, { lastNotifiedStatus: status });
   }
-  return { sent, failed, total: pending.length };
+  // Browsers that follow this route (or its site, or a match there today) hear
+  // of the change too, once per status per day.
+  let followers = [];
+  try { followers = await followAlerts.routeFollowers(route, status); } catch (e) { console.error('[follows] route status:', e.message); }
+  const told = new Set(pending.map((s) => s.pushEndpoint));
+  for (const sub of followers) {
+    if (told.has(sub.endpoint)) continue;
+    const ok = await push.sendToSubscription(sub, {
+      title: `${route.route} is ${TRANSPORT_STATUS_LABELS[status] || status}`,
+      body: note || 'Service update for a shuttle route you follow.',
+      data: { deep_link_url: '/#transport', route_id: route.id, status },
+    });
+    if (ok) sent += 1;
+    else failed += 1;
+  }
+  return { sent, failed, total: pending.length + followers.length };
 }
 
 /**
@@ -1247,6 +1264,15 @@ router.get('/press-conferences', wrap(async (req, res) => {
 
 router.get('/transport', wrap(async (req, res) => {
   res.json(await store.listTransport());
+}));
+
+// The match schedule for the shuttle and press-conference filters: public, as
+// published. Empty when MEO is not connected; a read failure is an empty list
+// too, because the filters are an extra on pages that work without it.
+router.get('/fixtures', wrap(async (req, res) => {
+  let list = [];
+  try { list = await meoTickets.listFixtures(); } catch (e) { console.error('[fixtures]', e.message); }
+  res.json(list);
 }));
 
 router.get('/categories', wrap(async (req, res) => {
@@ -2985,6 +3011,33 @@ router.post('/transport/subscriptions', pushLimiter, wrap(async (req, res) => {
     }
     throw err;
   }
+}));
+
+// ---- follows: routes, teams, sites, matches (push) --------------------------
+// Scoped by push endpoint exactly like departure tracking above: following a
+// team needs no sign-in. The endpoint has to be registered (/api/push/subscribe)
+// first, and the whole list is replaced on each save.
+
+router.get('/follows', pushLimiter, wrap(async (req, res) => {
+  const endpoint = String(req.query.endpoint || '').trim();
+  if (!endpoint) return res.status(400).json({ error: 'A push endpoint is required.' });
+  const sub = await store.getPushSubscription(endpoint);
+  res.json({ follows: (sub && Array.isArray(sub.follows)) ? sub.follows : [] });
+}));
+
+router.put('/follows', pushLimiter, wrap(async (req, res) => {
+  const endpoint = String((req.body && req.body.endpoint) || '').trim();
+  if (!endpoint) return res.status(400).json({ error: 'A push endpoint is required.' });
+  const v = followAlerts.sanitizeFollows(req.body.follows);
+  if (!v.ok) return res.status(400).json({ error: v.error });
+  const ok = await store.setPushFollows(endpoint, v.follows);
+  if (!ok) {
+    return res.status(400).json({
+      code: 'UNKNOWN_PUSH_ENDPOINT',
+      error: 'This browser is not registered for notifications yet.',
+    });
+  }
+  res.json({ follows: v.follows });
 }));
 
 router.delete('/transport/subscriptions/:id', pushLimiter, wrap(async (req, res) => {

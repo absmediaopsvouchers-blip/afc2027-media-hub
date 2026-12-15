@@ -538,6 +538,7 @@ async function migrateHubFeatures() {
     ALTER TABLE transport ADD COLUMN IF NOT EXISTS departures_json TEXT NOT NULL DEFAULT '[]';
 
     ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS accreditation_number TEXT;
+    ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS follows JSONB NOT NULL DEFAULT '[]'::jsonb;
     CREATE INDEX IF NOT EXISTS idx_push_subs_acr ON push_subscriptions (accreditation_number);
 
     CREATE TABLE IF NOT EXISTS ticket_alert_log (
@@ -1140,6 +1141,7 @@ function toPushSub(r) {
     endpoint: r.endpoint,
     keys: { p256dh: r.p256dh, auth: r.auth },
     accreditationNumber: r.accreditation_number || null,
+    follows: Array.isArray(r.follows) ? r.follows : [],
     createdAt: iso(r.created_at),
   };
 }
@@ -1150,6 +1152,19 @@ async function getPushSubscription(endpoint) {
 }
 
 /** Tie a browser's subscription to a My Hub client, or untie it (null). */
+/**
+ * Replace what this browser follows (routes, teams, sites, matches) for the
+ * "starting soon" alerts. The list is validated by the route before it lands.
+ * @returns {Promise<boolean>} false when the browser has no subscription here
+ */
+async function setPushFollows(endpoint, follows) {
+  const { rowCount } = await q(
+    'UPDATE push_subscriptions SET follows = $2::jsonb WHERE endpoint = $1',
+    [endpoint, JSON.stringify(Array.isArray(follows) ? follows : [])]
+  );
+  return rowCount > 0;
+}
+
 async function linkPushSubscription(endpoint, accreditationNumber) {
   const { rowCount } = await q(
     'UPDATE push_subscriptions SET accreditation_number = $2 WHERE endpoint = $1',
@@ -2740,6 +2755,7 @@ module.exports = {
   deletePushSubscription,
   getPushSubscription,
   linkPushSubscription,
+  setPushFollows,
   claimTicketAlert,
   addVoucherLog,
   listVoucherLogsByAccreditation,

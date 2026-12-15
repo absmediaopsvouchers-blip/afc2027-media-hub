@@ -764,6 +764,19 @@ async function getPushSubscription(endpoint) {
  * one client: the latest to switch alerts on.
  * @returns {Promise<boolean>} false when the browser has no subscription here
  */
+/**
+ * Replace what this browser follows (routes, teams, sites, matches) for the
+ * "starting soon" alerts. The list is validated by the route before it lands.
+ * @returns {Promise<boolean>} false when the browser has no subscription here
+ */
+async function setPushFollows(endpoint, follows) {
+  const row = (data.pushSubscriptions || []).find((s) => s.endpoint === endpoint);
+  if (!row) return false;
+  row.follows = Array.isArray(follows) ? follows : [];
+  persist();
+  return true;
+}
+
 async function linkPushSubscription(endpoint, accreditationNumber) {
   const row = (data.pushSubscriptions || []).find((s) => s.endpoint === endpoint);
   if (!row) return false;
@@ -1767,6 +1780,7 @@ module.exports = {
   deletePushSubscription,
   getPushSubscription,
   linkPushSubscription,
+  setPushFollows,
   claimTicketAlert,
   addVoucherLog,
   listVoucherLogsByAccreditation,

@@ -183,6 +183,14 @@ async function main() {
   // would both hang on it.
   if (shuttleSweep.unref) shuttleSweep.unref();
 
+  // "Starting soon" alerts for followed routes, teams, sites and matches
+  // (src/follow-alerts.js). Each item alerts a browser once, so every minute
+  // is safe and keeps them on time.
+  const followSweep = setInterval(() => {
+    require('./src/follow-alerts').sweepFollowAlerts().catch((e) => console.error('[follows]', e.message));
+  }, 60 * 1000);
+  if (followSweep.unref) followSweep.unref();
+
   // Match-ticket alerts to My Hub clients, P1 → P4 (src/ticket-alerts.js). The
   // waves are minutes apart, so every two minutes is close enough and keeps the
   // MEO Firestore reads down.

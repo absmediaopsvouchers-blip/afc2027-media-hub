@@ -758,3 +758,51 @@ button.seat { cursor: pointer; }
 .link-tk-no { color: var(--signal); }
 .link-tk-need { color: var(--ink-2); }
 .panel .link-tk { margin: 0 0 12px; font-weight: 500; }
+
+/* ---- Shuttle + PCR filters and follows (app.js filterBarHtml / alertsStripHtml) ---- */
+.filter-bar {
+  background: #fff; border: 1px solid var(--line); border-radius: 14px;
+  padding: 10px 12px; margin-bottom: 12px; box-shadow: 0 1px 2px rgba(15, 23, 42, .04);
+}
+.filter-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+.filter-field { display: flex; flex-direction: column; gap: 3px; flex: 1 1 150px; min-width: 0; }
+.filter-field > span { font-size: .72rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.filter-field select {
+  width: 100%; min-height: 38px; padding: 6px 30px 6px 10px; font: inherit; font-size: .9rem; color: var(--ink);
+  border: 1px solid var(--line); border-radius: 10px; background-color: var(--surface-2);
+}
+.filter-field select:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
+.filter-check { display: inline-flex; align-items: center; gap: 6px; min-height: 38px; font-size: .88rem; font-weight: 600; color: var(--ink); white-space: nowrap; }
+.filter-check input { width: 17px; height: 17px; accent-color: var(--gold-press); }
+.filter-clear { min-height: 38px; }
+.filter-follows { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
+.follow-btn { display: inline-flex; align-items: center; gap: 6px; }
+.follow-btn svg { width: 15px; height: 15px; }
+.route-status .follow-btn { margin-left: auto; }
+
+.follow-strip {
+  border: 1px solid var(--gold-line); background: var(--gold-soft); border-radius: 14px;
+  padding: 10px 12px; margin-bottom: 14px; font-size: .88rem; color: var(--gold-ink);
+}
+.follow-strip svg { width: 16px; height: 16px; flex: none; }
+.follow-strip.is-empty { display: flex; align-items: center; gap: 8px; }
+.follow-strip-h { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-weight: 700; }
+.follow-lead { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-weight: 500; }
+.follow-lead select { min-height: 32px; padding: 3px 8px; border: 1px solid var(--gold-line); border-radius: 8px; background: #fff; font: inherit; }
+.follow-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.follow-chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 4px 3px 10px;
+  background: #fff; border: 1px solid var(--gold-line); border-radius: 999px; font-weight: 600;
+}
+.follow-chip .k { font-size: .68rem; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.follow-x {
+  display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px;
+  border: 0; border-radius: 50%; background: transparent; color: var(--muted); cursor: pointer;
+}
+.follow-x:hover, .follow-x:focus-visible { background: var(--surface-2); color: var(--ink); }
+.follow-x svg { width: 13px; height: 13px; }
+@media (max-width: 520px) {
+  .filter-field { flex-basis: calc(50% - 5px); }
+  .filter-field:nth-of-type(3) { flex-basis: 100%; }
+  .follow-lead { margin-left: 0; }
+}

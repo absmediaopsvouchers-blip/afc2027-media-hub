@@ -75,6 +75,7 @@ async function init() {
     endpoint: { type: String, unique: true },
     keys: { p256dh: String, auth: String },
     accreditationNumber: { type: String, default: null, index: true },
+    follows: { type: Array, default: [] },
     createdAt: String,
   }, opts));
   const voucherLogSchema = new Schema({
@@ -721,6 +722,19 @@ async function getPushSubscription(endpoint) {
 }
 
 /** Tie a browser's subscription to a My Hub client, or untie it (null). */
+/**
+ * Replace what this browser follows (routes, teams, sites, matches) for the
+ * "starting soon" alerts. The list is validated by the route before it lands.
+ * @returns {Promise<boolean>} false when the browser has no subscription here
+ */
+async function setPushFollows(endpoint, follows) {
+  const r = await models.PushSubscription.updateOne(
+    { endpoint },
+    { $set: { follows: Array.isArray(follows) ? follows : [] } }
+  );
+  return r.matchedCount > 0;
+}
+
 async function linkPushSubscription(endpoint, accreditationNumber) {
   const r = await models.PushSubscription.updateOne(
     { endpoint },
@@ -1805,6 +1819,7 @@ module.exports = {
   deletePushSubscription,
   getPushSubscription,
   linkPushSubscription,
+  setPushFollows,
   claimTicketAlert,
   addVoucherLog,
   listVoucherLogsByAccreditation,

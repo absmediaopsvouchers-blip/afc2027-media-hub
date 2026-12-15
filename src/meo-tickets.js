@@ -294,15 +294,55 @@ async function listForClient(client, now = Date.now()) {
   return { connected: true, enabled: true, zone, role, matches };
 }
 
+let fixturesCache = { at: 0, list: [] };
+const FIXTURES_TTL = 5 * 60 * 1000;
+
+/**
+ * The public match schedule, from today on (venue time): which teams play
+ * where and when. Read by the shuttle and press-conference filters and by the
+ * "follow a match" alerts, so it holds only what the published schedule
+ * shows. Cached for five minutes; an empty list when MEO is not connected.
+ */
+async function listFixtures(now = Date.now()) {
+  if (!connected()) return [];
+  if (fixturesCache.list.length && now - fixturesCache.at < FIXTURES_TTL) return fixturesCache.list;
+  const { reservations: R } = await libs();
+  const today = new Date(now + 3 * 3600 * 1000).toISOString().slice(0, 10);
+  const snap = await db().collection('ticketMatches').get();
+  const list = [];
+  for (const d of snap.docs) {
+    const m = { id: d.id, ...d.data() };
+    if (!m.date || m.date < today) continue;
+    const number = Number(m.matchNumber) || Number((/^M(\d+)$/.exec(m.id) || [])[1]) || null;
+    list.push({
+      id: m.id,
+      matchNumber: number,
+      stage: stageOf(number),
+      teams: (m.teams || []).filter(Boolean),
+      venueCode: m.venueCode || '',
+      venueName: m.venueName || '',
+      date: m.date,
+      kickoffTime: m.kickoffTime || '',
+      kickoffAt: kickoffIso(m, R),
+    });
+  }
+  list.sort((a, b) => String(a.kickoffAt || a.date).localeCompare(String(b.kickoffAt || b.date)));
+  fixturesCache = { at: now, list };
+  return list;
+}
+
 const BAY_GAP = 100;   // drawing units: an aisle between bays is wider than this
 const ROW_GAP = 45;    // a new desk row starts when the desk centre drops this far
+const BAY_TURN = 3;    // degrees: where the desks' angle turns this much, a new section starts
 const BAY_NAMES_4 = ['Left Bay', 'Center-Left', 'Center-Right', 'Right Bay'];
 
 /**
  * The tribune as the client map draws it: bays (split at the stair aisles,
- * found as the wide gaps between desk columns) and, inside each bay, rows of
- * desks from the field outwards, each desk left to right. The drawing's own
- * coordinates decide it all, so a stadium with another layout works unchanged.
+ * found as the wide gaps between desk columns, or where the tribune turns, as
+ * a change in the desks' angle) and, inside each bay, rows of desks from the
+ * field outwards, each desk left to right. Rows are read along the bay's own
+ * angle, so an angled section (PAF) groups as MEO's drawing shows it. The
+ * drawing's own coordinates decide it all, so another layout works unchanged.
  * Each desk keeps `x` (its left edge from the bay's left edge) and `w`, in
  * drawing units, so the map can keep a desk where it sits in its row.
  */
@@ -311,13 +351,20 @@ function tribuneBays(desks) {
   const groups = [];
   for (const d of byX) {
     const g = groups[groups.length - 1];
-    if (g && d.cx - g.maxCx <= BAY_GAP) { g.desks.push(d); g.maxCx = d.cx; } else groups.push({ desks: [d], maxCx: d.cx });
+    const rot = d.rot || 0;
+    const turned = g && Math.abs(rot - g.rot) > BAY_TURN;
+    if (g && !turned && d.cx - g.maxCx <= BAY_GAP) { g.desks.push(d); g.maxCx = d.cx; } else groups.push({ desks: [d], maxCx: d.cx, rot });
   }
   const bays = groups.map((g, i) => {
-    const x0 = Math.min(...g.desks.map((d) => d.cx - d.w / 2));
-    const x1 = Math.max(...g.desks.map((d) => d.cx + d.w / 2));
+    // Turn the bay level: each desk's centre in the bay's own frame.
+    const a = (g.desks.reduce((t, d) => t + (d.rot || 0), 0) / g.desks.length) * Math.PI / 180;
+    const level = g.desks.map((d) => ({ ...d,
+      cx: d.cx * Math.cos(a) + d.cy * Math.sin(a),
+      cy: -d.cx * Math.sin(a) + d.cy * Math.cos(a) }));
+    const x0 = Math.min(...level.map((d) => d.cx - d.w / 2));
+    const x1 = Math.max(...level.map((d) => d.cx + d.w / 2));
     const rows = [];
-    for (const d of [...g.desks].sort((a, b) => a.cy - b.cy)) {
+    for (const d of level.sort((p, q) => p.cy - q.cy)) {
       const r = rows[rows.length - 1];
       if (r && d.cy - r.cy <= ROW_GAP) r.desks.push(d); else rows.push({ cy: d.cy, desks: [d] });
     }
@@ -362,7 +409,7 @@ async function seatsForClient(client, matchId) {
     const layout = await layoutFor(code);
     if (layout) {
       out.map = tribuneBays(layout.desks.map((d) => ({
-        n: d.n, cx: d.cx, cy: d.cy, w: d.w,
+        n: d.n, cx: d.cx, cy: d.cy, w: d.w, rot: d.rot,
         seats: d.seats.map((s) => ({ letter: s.letter, local: s.local, isAvailable: isAvailable(s.local) })),
       })));
     } else {
@@ -589,5 +636,9 @@ module.exports = {
   seatsForClient,
   fileRequest,
   withdrawRequest,
+  tribuneBays,
+  layoutFor,
+  listFixtures,
+  __resetFixturesCache: () => { fixturesCache = { at: 0, list: [] }; },
   __setDbForTests,
 };
