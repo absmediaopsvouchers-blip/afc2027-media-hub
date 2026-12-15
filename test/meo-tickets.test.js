@@ -46,7 +46,7 @@ test('match cards: number, stage from the AFC schedule, phase and yes/no availab
   assert.equal(byId.M01.matchNumber, 1);
   assert.equal(byId.M01.stage, 'Group A');
   assert.equal(byId.M01.phase, 'open');
-  assert.deepEqual(byId.M01.availability, { tribune: true });
+  assert.deepEqual(byId.M01.availability, { tribune: true, waitlist: false });
   assert.equal(byId.M02.phase, 'soon', 'opens 48 h before kick-off');
   assert.ok(byId.M02.opensAt && Date.parse(byId.M02.opensAt) === Date.parse(byId.M02.kickoffAt) - 48 * 3600 * 1000, 'opensAt is kick-off minus 48 h');
   assert.equal(byId.M01.closesAt && Date.parse(byId.M01.closesAt), Date.parse(byId.M01.kickoffAt), 'requests close at kick-off');
@@ -62,12 +62,12 @@ test('match cards: PHO sees pitch and tribune photo separately, tribune full on 
   const tribune = seats.tribunePhoto.map((p) => p.local);
   assert.ok(tribune.length > 0, 'KAS has photo seats on the tribune');
   let m = (await tickets.listForClient(photo)).matches.find((x) => x.id === 'M01');
-  assert.deepEqual(m.availability, { pitch: true, tribunePhoto: true });
+  assert.deepEqual(m.availability, { pitch: true, tribunePhoto: true, waitlist: false });
 
   // Every tribune photo seat taken: the tribune is full, the pitch still open.
   fresh({ 'ticketMatches/M01/seatMaps/PPP-01': { seats: Object.fromEntries([['PPP-P003', 'A'], ...tribune.map((l) => [l, 'A'])]) } });
   m = (await tickets.listForClient(photo)).matches.find((x) => x.id === 'M01');
-  assert.deepEqual(m.availability, { pitch: true, tribunePhoto: false });
+  assert.deepEqual(m.availability, { pitch: true, tribunePhoto: false, waitlist: false });
   assert.equal(m.phase, 'open');
   const after = await tickets.seatsForClient(photo, 'M01');
   assert.ok(after.tribunePhoto.every((p) => p.isAvailable === false));
@@ -196,4 +196,44 @@ test('not connected: an empty, honest answer', async () => {
   tickets.__setDbForTests(null);
   const r = await tickets.listForClient(press);
   assert.equal(r.connected, false);
+});
+
+// ---- the waiting list --------------------------------------------------------
+
+// A small stadium with no drawing: one desk, three MT seats, one taken.
+function smallMatch() {
+  const tomorrow = new Date(Date.now() + 27 * 3600 * 1000).toISOString().slice(0, 10);
+  return {
+    'ticketMatches/M09': { teams: ['Qatar', 'Iran'], venueCode: 'TST', venueName: '[TST] Test Stadium', date: tomorrow, kickoffTime: '20:00', capacity: { MT: 3, PPP: 0 }, status: 'open' },
+    'ticketMatches/M09/seatMaps/MT-01': { seats: { 'MT-D001-A': 'A' } },
+  };
+}
+const asker = (n) => ({ ...press, accreditationNumber: `ACR-80000${n}` });
+
+test('waiting list: once every free seat is requested, new requests are Waitlisted', async () => {
+  const db = fresh(smallMatch());
+  // Two free seats: the first two requests are Pending.
+  assert.equal((await tickets.fileRequest(asker(1), 'M09')).status, 'Pending');
+  let card = (await tickets.listForClient(asker(2))).matches.find((m) => m.id === 'M09');
+  assert.deepEqual(card.availability, { tribune: true, waitlist: false });
+  assert.equal((await tickets.fileRequest(asker(2), 'M09', { seatCode: 'TST-MT-D001-C' })).status, 'Pending');
+  // Now both free seats are spoken for.
+  card = (await tickets.listForClient(asker(3))).matches.find((m) => m.id === 'M09');
+  assert.deepEqual(card.availability, { tribune: false, waitlist: true });
+  const third = await tickets.fileRequest(asker(3), 'M09', { seatCode: 'TST-MT-D001-B' });
+  assert.equal(third.status, 'Waitlisted');
+  assert.equal(third.seatCode, '', 'the approver allocates a seat if one frees up');
+  const doc = (await db.doc('ticketRequests/ACR-800003__M09').get()).data();
+  assert.equal(doc.status, 'Waitlisted');
+  assert.equal(doc.waitlistedBy, 'auto');
+  // Waitlisted requests do not hold a place: the fourth joins the list too.
+  assert.equal((await tickets.fileRequest(asker(4), 'M09')).status, 'Waitlisted');
+  // A withdrawn Pending request frees its place for the next request.
+  await tickets.withdrawRequest(asker(1), 'M09');
+  assert.equal((await tickets.fileRequest(asker(5), 'M09')).status, 'Pending');
+});
+
+test('waiting list: Pending requests of the other zone do not count', async () => {
+  fresh({ ...smallMatch(), 'ticketRequests/ACR-1__M09': { clientId: 'ACR-1', matchId: 'M09', zone: 'PPP', status: 'Pending' }, 'ticketRequests/ACR-2__M09': { clientId: 'ACR-2', matchId: 'M09', zone: 'PPP', status: 'Pending' } });
+  assert.equal((await tickets.fileRequest(asker(1), 'M09')).status, 'Pending');
 });

@@ -617,6 +617,9 @@ button.seat { cursor: pointer; }
 .mcard-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 12px; padding-top: 12px; border-top: 1px solid #EEF0F5; }
 .mcard-note { font-size: .85rem; color: var(--muted); flex: 1 1 160px; }
 .mcard-foot .btn { min-height: 44px; flex: 0 0 auto; }
+.mcard-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.pick-sheet-explain { margin: 10px 0 0; padding: 10px 12px; border-radius: 12px; background: #F3F5FA; color: var(--ink-2); font-size: .9rem; line-height: 1.4; }
+.pick-sheet-explain.is-wait { background: #fef3c7; color: #78350f; }
 .mpill { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 999px; font-size: .78rem; font-weight: 700; white-space: nowrap; }
 .mpill-open { background: #d1fae5; color: #047857; }
 .mpill-grey { background: #E2E5EC; color: #5b6170; }

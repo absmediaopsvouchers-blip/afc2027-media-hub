@@ -17,6 +17,16 @@
  *     preferred seat, which the Dashboard already reads;
  *   • lets the client withdraw a request nobody has decided yet.
  *
+ * Seat or no seat: the client either picks a seat on the map (a preference) or
+ * asks for any available one; either way the Appointed Approver allocates the
+ * actual seat when approving in the Dashboard.
+ *
+ * The waiting list: a request is Pending while there is a free seat for it —
+ * fewer Pending requests in the zone than free seats — and Waitlisted once
+ * every free seat is already spoken for. Waitlisted requests stay in the
+ * Dashboard queue, ordered by priority tier (P1 → P4), and the approver
+ * approves from it as seats free up (or moves one back to review).
+ *
  * Firestore access is the Admin SDK through the MEO service account, so the
  * MEO firestore.rules do not apply: every check those rules make for a media
  * request is made here instead.
@@ -71,6 +81,21 @@ class TicketError extends Error {
 
 const NOTES_MAX = 500;
 const OPEN = ['Pending', 'Waitlisted'];
+
+/**
+ * Pending requests in a zone at a match, other than this client's: each one
+ * still waits for a seat. Waitlisted ones do not count — they are behind.
+ * @param docs ticketRequests docs for the match (a query snapshot's .docs)
+ */
+function pendingInZone(docs, zone, exceptAcr = '') {
+  return docs.filter((d) => {
+    const r = d.data() || {};
+    return r.status === 'Pending' && r.zone === zone && r.clientId !== exceptAcr;
+  }).length;
+}
+
+/** Whether a new request joins the waiting list: every free seat is spoken for. */
+const queueFull = (freeCount, pending) => freeCount <= pending;
 
 const ZONE_NAMES = { MT: 'Media Tribune', PPP: 'Pitch Photo Positions' };
 
@@ -216,17 +241,25 @@ async function listForClient(client, now = Date.now()) {
         : 'soon';
     // Whether each seat area still has a seat, for a match the client can
     // still pick in. Yes/no only: how many are left stays with the desks.
+    // `waitlist`: every free seat is already requested, so a new request
+    // joins the waiting list.
     let availability = null;
     if (requestsOpen && !request && !ticket) {
       if (!issuableByVenue.has(m.venueCode)) issuableByVenue.set(m.venueCode, await issuableFor(m.venueCode, settings));
-      const free = A.freeSeats(m, await readSeatMap(m.id), zone, issuableByVenue.get(m.venueCode));
-      if (zone === 'MT') availability = { tribune: free.length > 0 };
+      const [seatMap, others] = await Promise.all([
+        readSeatMap(m.id),
+        db().collection('ticketRequests').where('matchId', '==', m.id).get(),
+      ]);
+      const free = A.freeSeats(m, seatMap, zone, issuableByVenue.get(m.venueCode));
+      const waitlist = queueFull(free.length, pendingInZone(others.docs, zone, acr));
+      if (zone === 'MT') availability = { tribune: free.length > 0 && !waitlist, waitlist };
       else {
         const issuable = issuableByVenue.get(m.venueCode);
         const hasTribunePhoto = !!issuable && [...issuable].some((l) => l.startsWith('PPP-T'));
         availability = {
-          pitch: free.some((c) => c.includes('-PPP-P')),
-          tribunePhoto: hasTribunePhoto ? free.some((c) => c.includes('-PPP-T')) : null,
+          pitch: !waitlist && free.some((c) => c.includes('-PPP-P')),
+          tribunePhoto: hasTribunePhoto ? (!waitlist && free.some((c) => c.includes('-PPP-T'))) : null,
+          waitlist,
         };
       }
     }
@@ -381,14 +414,13 @@ async function fileRequest(client, matchId, { seatCode = '', notes = '' } = {}, 
     throw new TicketError(409, 'REQUESTS_CLOSED', `${ZONE_NAMES[zone]} requests for this match are closed. Ask at the Media Desk on matchday.`);
   }
 
-  let issuable = null;
   if (wanted) {
     const seat = A.parseSeatCode(wanted);
     if (!seat || seat.venueCode !== match.venueCode || seat.zone !== zone) {
       throw new TicketError(400, 'BAD_SEAT', 'Pick a seat from the map.');
     }
-    issuable = await issuableFor(match.venueCode, settings);
   }
+  const issuable = await issuableFor(match.venueCode, settings);
 
   const reqRef = db().collection('ticketRequests').doc(R.ticketRequestId(acr, matchId));
   const doc = {
@@ -417,13 +449,29 @@ async function fileRequest(client, matchId, { seatCode = '', notes = '' } = {}, 
     }
     const held = await tx.get(db().collection('ticketClaims').where('matchId', '==', matchId).where('clientId', '==', acr));
     if (!held.empty) throw new TicketError(409, 'ALREADY_HOLDS_TICKET', 'You already hold a ticket for this match.');
-    if (wanted) {
+    // The seat map and the other requests, read in the transaction: a free
+    // seat for every Pending request in the zone, then the waiting list.
+    const [shards, others] = await Promise.all([
+      tx.get(db().collection('ticketMatches').doc(matchId).collection('seatMaps')),
+      tx.get(db().collection('ticketRequests').where('matchId', '==', matchId)),
+    ]);
+    const seats = {};
+    for (const d of shards.docs) Object.assign(seats, (d.data() || {}).seats || {});
+    const free = A.freeSeats(match, seats, zone, issuable);
+    const full = queueFull(free.length, pendingInZone(others.docs, zone, acr));
+    if (wanted && !full) {
       const local = A.parseSeatCode(wanted).local;
-      const shard = await tx.get(db().collection('ticketMatches').doc(matchId).collection('seatMaps').doc(A.shardForLocal(local)));
-      const value = shard.exists ? ((shard.data() || {}).seats || {})[local] : undefined;
-      if (value || !A.seatIssuable(local, issuable)) {
-        throw new TicketError(409, 'SEAT_TAKEN', `${wanted} is no longer free. Pick another seat, or send the request without one.`);
+      if (seats[local] || !A.seatIssuable(local, issuable)) {
+        throw new TicketError(409, 'SEAT_TAKEN', `${wanted} is no longer free. Pick another seat, or ask for any available seat.`);
       }
+    }
+    if (full) {
+      // No seat left for it: the waiting list. A seat picked on the map is
+      // not kept — the approver allocates one if a seat frees up.
+      doc.status = 'Waitlisted';
+      doc.seatCode = '';
+      doc.waitlistedAt = doc.createdAt;
+      doc.waitlistedBy = 'auto';
     }
     tx.create(reqRef, doc);
   });

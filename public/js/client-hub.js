@@ -710,7 +710,7 @@ function renderHubTickets() {
   const el = hubBody();
   if (!el) return;
   const T = hubState.tickets || {};
-  if (hubState.pick) { renderSeatPicker(); return; }
+  if (hubState.pick && !hubState.pick.direct) { renderSeatPicker(); return; }
 
   if (!T.connected) { el.innerHTML = emptyHtml('Match tickets are not available right now. Please try again later, or ask at the Media Desk.'); return; }
   if (!T.enabled) { el.innerHTML = emptyHtml('Match ticket requests have not opened yet. They will appear here when the Media Desk opens them.'); return; }
@@ -738,7 +738,7 @@ function renderHubTickets() {
       <h2 class="hub-h">Match tickets</h2>
       <span class="role-pill">${esc(T.role)} · ${zoneName}</span>
     </div>
-    <p class="hub-lede">Pick a seat for an open match. AFC reviews every request; once confirmed, collect the printed ticket at the Media Desk.</p>`;
+    <p class="hub-lede">Choose a seat for an open match, or ask for any available one. AFC reviews every request in priority order; once confirmed, collect the printed ticket at the Media Desk.</p>`;
   html += bkSegHtml('mt', {
     all: T.matches.length, open: g.open.length + g.soon.length, submitted: g.submitted.length, approved: g.approved.length,
   }, filter);
@@ -769,6 +769,7 @@ function renderHubTickets() {
 
   wireBkSeg(el, 'mtFilter', renderHubTickets);
   el.querySelectorAll('[data-pick]').forEach((b) => b.addEventListener('click', () => openSeatPicker(b.dataset.pick)));
+  el.querySelectorAll('[data-anyseat]').forEach((b) => b.addEventListener('click', () => openAnySeat(b.dataset.anyseat)));
   el.querySelectorAll('[data-withdraw]').forEach((b) => b.addEventListener('click', () => withdrawTicketRequest(b.dataset.withdraw)));
   el.querySelectorAll('[data-wallet]').forEach((b) => b.addEventListener('click', () => addToWallet(b.dataset.match, b.dataset.wallet, b)));
   wireTicketAlerts();
@@ -997,7 +998,8 @@ function ticketStubHtml(m) {
   const seatIsFinal = !!(t || r.assignedSeat);
   let note = '';
   if (t) note = 'The printed ticket is handed over at the Media Desk at the MMC (day before the match) or the stadium (matchday). Bring your accreditation.';
-  else if (r.status === 'Pending' || r.status === 'Waitlisted') note = seat ? `You asked for ${seatLabel(seat)}. AFC may assign a different seat.` : 'You asked for any free seat.';
+  else if (r.status === 'Waitlisted') note = 'Every seat was already requested when you applied, so you are on the waiting list. AFC reviews it in priority order and allocates you a seat if one frees up.';
+  else if (r.status === 'Pending') note = seat ? `You asked for ${seatLabel(seat)}. AFC may assign a different seat.` : 'You asked for any available seat. AFC allocates your seat when approving.';
   else if (r.status === 'Declined') note = r.declineReason ? `Reason: ${r.declineReason}. The Media Desk can help on matchday.` : 'The Media Desk can help on matchday.';
   const canWithdraw = !t && (r.status === 'Pending' || r.status === 'Waitlisted');
   const ko = m.kickoffAt || m.date;
@@ -1075,11 +1077,14 @@ function matchAvailability(m) {
   if (!a) return '';
   let text;
   let full = false;
-  if ('tribune' in a) {
-    text = a.tribune ? 'Media Tribune seats available' : 'Media Tribune full · your request joins the queue';
+  if (a.waitlist) {
+    text = `${'tribune' in a ? 'Media Tribune seats' : 'Photo positions'} all requested · new requests join the waiting list`;
+    full = true;
+  } else if ('tribune' in a) {
+    text = a.tribune ? 'Media Tribune seats available' : 'Media Tribune full · your request joins the waiting list';
     full = !a.tribune;
   } else if (a.tribunePhoto == null) {
-    text = a.pitch ? 'Pitch Photo open' : 'Pitch Photo full · your request joins the queue';
+    text = a.pitch ? 'Pitch Photo open' : 'Pitch Photo full · your request joins the waiting list';
     full = !a.pitch;
   } else if (a.pitch && a.tribunePhoto) {
     text = 'Pitch & Tribune Photo open';
@@ -1088,7 +1093,7 @@ function matchAvailability(m) {
   } else if (a.tribunePhoto) {
     text = 'Pitch Photo full · Tribune Photo open';
   } else {
-    text = 'Photo positions full · your request joins the queue';
+    text = 'Photo positions full · your request joins the waiting list';
     full = true;
   }
   return `<p class="mcard-avail${full ? ' is-full' : ''}"><span class="dot"></span>${esc(text)}</p>`;
@@ -1101,8 +1106,16 @@ function matchCardHtml(m) {
     foot = '<span class="mcard-note">Details above, under your requests and tickets.</span>';
   } else if (m.phase === 'open') {
     const urgent = m.closesAt && withinMs(m.closesAt, 6 * 3600e3);
+    const unit = T.zone === 'PPP' ? 'position' : 'seat';
+    const waitlist = !!(m.availability && m.availability.waitlist);
+    // Two ways to ask (spec: seat or no preference); once every free seat is
+    // requested, only the waiting list.
+    const actions = waitlist
+      ? `<button type="button" class="btn btn-primary btn-sm" data-anyseat="${esc(m.id)}">Join the waiting list</button>`
+      : `<button type="button" class="btn btn-primary btn-sm" data-pick="${esc(m.id)}">Choose a ${unit} →</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-anyseat="${esc(m.id)}">Any available ${unit}</button>`;
     foot = `<span class="mcard-note${urgent ? ' is-urgent' : ''}">${m.closesAt ? `${urgent ? ICONS.clock : ''}Closes at kick-off · ${esc(relTime(m.closesAt))}` : 'Open until kick-off'}</span>
-      <button type="button" class="btn btn-primary btn-sm" data-pick="${esc(m.id)}">Select Seat →</button>`;
+      <span class="mcard-actions">${actions}</span>`;
   } else if (m.closedForRole) {
     foot = `<span class="mcard-note">${esc(T.role)} tickets are closed for this match.</span>`;
   } else if (m.phase === 'soon') {
@@ -1157,6 +1170,18 @@ async function openSeatPicker(matchId) {
   renderSeatPicker();
 }
 
+/**
+ * "Any available seat" (or the waiting list): straight to the request card,
+ * no map. The approver allocates the seat in the Dashboard.
+ */
+function openAnySeat(matchId) {
+  const m = (hubState.tickets.matches || []).find((x) => x.id === matchId);
+  if (!m) return;
+  hubState.pick = { matchId, seat: '', view: 'list', zoom: 1, photoZone: 'pitch', noticeDismissed: false, direct: true,
+    waitlist: !!(m.availability && m.availability.waitlist) };
+  openPickSheet({ matchId, zone: hubState.tickets.zone });
+}
+
 function closeSeatPicker() {
   closePickSheet();
   hubState.pick = null;
@@ -1193,7 +1218,7 @@ function renderSeatPicker() {
       <li><i class="sw sw-on">✓</i>Your choice</li>
     </ul>
     <p class="fine">Tap a free ${S.zone === 'MT' ? 'seat' : 'position'} to request it. Your choice is a preference: AFC confirms the final ${S.zone === 'MT' ? 'seat' : 'position'}.
-      <button type="button" class="link-btn pick-any" id="pick-any">No preference? Request any free ${S.zone === 'MT' ? 'seat' : 'position'}</button></p>
+      <button type="button" class="link-btn pick-any" id="pick-any">No preference? Ask for any available ${S.zone === 'MT' ? 'seat' : 'position'}</button></p>
     <div id="pick-body">${body}</div>`;
 
   document.getElementById('pick-back').addEventListener('click', closeSeatPicker);
@@ -1339,16 +1364,23 @@ function pickSheetHtml(S) {
   const P = hubState.pick;
   const m = (hubState.tickets.matches || []).find((x) => x.id === P.matchId) || { id: P.matchId, teams: [] };
   const unit = S.zone === 'MT' ? 'seat' : 'position';
+  const zoneName = S.zone === 'MT' ? 'Media Tribune seat' : 'photo position';
+  const kicker = P.waitlist ? 'Waiting list' : P.seat ? `Request this ${unit}` : `Request any available ${unit}`;
+  const title = P.waitlist ? 'Join the waiting list' : P.seat ? esc(seatLabel(P.seat)) : `Any available ${unit}`;
+  const explain = P.waitlist
+    ? `Every ${zoneName} for this match is already requested. Your request goes on the waiting list: AFC reviews it in priority order and allocates you a ${unit} if one frees up.`
+    : P.seat ? '' : `You do not choose a ${unit}: AFC allocates one when approving your request.`;
   return `<div class="pick-sheet" role="dialog" aria-modal="true" aria-labelledby="pick-sheet-title">
       <button type="button" class="pick-sheet-x" id="pick-sheet-close" aria-label="Close">${ICONS.close}</button>
-      <div class="stub-kicker">Request ${P.seat ? `this ${unit}` : `any free ${unit}`}</div>
-      <h2 class="pick-sheet-title" id="pick-sheet-title">${P.seat ? esc(seatLabel(P.seat)) : `Any free ${unit}`}</h2>
+      <div class="stub-kicker">${kicker}</div>
+      <h2 class="pick-sheet-title" id="pick-sheet-title">${title}</h2>
       <div class="pick-sheet-match">${esc(teamsOf(m))} · ${esc(matchWhen(m.kickoffAt || m.date))}</div>
+      ${explain ? `<p class="pick-sheet-explain${P.waitlist ? ' is-wait' : ''}">${explain}</p>` : ''}
       ${hubNoteHtml('note.tickets')}
       <label class="pick-sheet-label" for="pick-notes">Note for AFC <small>(optional)</small></label>
       <textarea class="textarea" id="pick-notes" maxlength="500" rows="2" placeholder="e.g. covering both teams, need a power socket">${esc(P.notes || '')}</textarea>
       <div class="pick-sheet-actions">
-        <button type="button" class="btn btn-primary" id="pick-send">${ICONS.check}<span>${tHtml('tickets.request')}</span></button>
+        <button type="button" class="btn btn-primary" id="pick-send">${ICONS.check}<span>${P.waitlist ? 'Join the waiting list' : tHtml('tickets.request')}</span></button>
         <button type="button" class="btn btn-ghost" id="pick-cancel">${P.seat ? `Choose another ${unit}` : 'Cancel'}</button>
       </div>
     </div>`;
@@ -1376,6 +1408,7 @@ function openPickSheet(S) {
     const n = document.getElementById('pick-notes');
     if (n) P.notes = n.value;
     closePickSheet();
+    if (P.direct) { if (hubState.pick === P) hubState.pick = null; return; }
     if (hubState.pick && P.seat) { P.seat = ''; renderSeatPickerKeepScroll(); }
   };
   ov._onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); dismiss(); } };
@@ -1542,16 +1575,19 @@ async function sendTicketRequest(S) {
   const notes = (document.getElementById('pick-notes').value || '').trim();
   btn.disabled = true;
   try {
-    await API.cpost('/me/tickets/' + encodeURIComponent(P.matchId) + '/request', { seatCode: P.seat, notes });
+    const res = await API.cpost('/me/tickets/' + encodeURIComponent(P.matchId) + '/request', { seatCode: P.seat, notes });
     closePickSheet();
-    toast('Request sent to AFC. You will see the decision here.', 'success');
+    const waitlisted = res && res.request && res.request.status === 'Waitlisted';
+    toast(waitlisted
+      ? 'Every seat is already requested, so you are on the waiting list. You will see any change here.'
+      : 'Request sent to AFC. You will see the decision here.', 'success');
     hubState.pick = null;
     delete hubState.seats[S.matchId];
     await loadHubTickets();
     scrollViewTop(true);
   } catch (e) {
     btn.disabled = false;
-    if (e && e.code === 'SEAT_TAKEN') {
+    if (e && e.code === 'SEAT_TAKEN' && !P.direct) {
       // Someone got there first: reload the map so it shows the truth.
       P.notes = notes;
       closePickSheet();
