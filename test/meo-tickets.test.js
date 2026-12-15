@@ -237,3 +237,24 @@ test('waiting list: Pending requests of the other zone do not count', async () =
   fresh({ ...smallMatch(), 'ticketRequests/ACR-1__M09': { clientId: 'ACR-1', matchId: 'M09', zone: 'PPP', status: 'Pending' }, 'ticketRequests/ACR-2__M09': { clientId: 'ACR-2', matchId: 'M09', zone: 'PPP', status: 'Pending' } });
   assert.equal((await tickets.fileRequest(asker(1), 'M09')).status, 'Pending');
 });
+
+test('QR page requests: checked once, in the order they arrived', async () => {
+  const qr = (n, at) => ({ clientId: `ACR-90000${n}`, matchId: 'M09', zone: 'MT', source: 'qr', status: 'Pending', email: 'x@example.test', createdAt: at });
+  const db = fresh({
+    ...smallMatch(),
+    // Two free seats. One Hub request already waits; two QR requests land.
+    'ticketRequests/ACR-1__M09': { clientId: 'ACR-1', matchId: 'M09', zone: 'MT', source: 'hub', status: 'Pending', createdAt: '2026-12-15T08:00:00.000Z' },
+    'ticketRequests/ACR-900002__M09': qr(2, '2026-12-15T08:00:02.000Z'),
+    'ticketRequests/ACR-900001__M09': qr(1, '2026-12-15T08:00:01.000Z'),
+  });
+  // Checked in either order, the earlier one keeps the last free place.
+  assert.equal(await tickets.checkQrRequest('ACR-900002__M09'), 'Waitlisted');
+  assert.equal(await tickets.checkQrRequest('ACR-900001__M09'), 'Pending');
+  const late = (await db.doc('ticketRequests/ACR-900002__M09').get()).data();
+  assert.equal(late.waitlistedBy, 'auto');
+  assert.ok(late.queueCheckedAt);
+  assert.ok((await db.doc('ticketRequests/ACR-900001__M09').get()).data().queueCheckedAt);
+  // Once checked, never again; other sources are not touched.
+  assert.equal(await tickets.checkQrRequest('ACR-900001__M09'), null);
+  assert.equal(await tickets.checkQrRequest('ACR-1__M09'), null);
+});

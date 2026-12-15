@@ -27,6 +27,11 @@
  * Dashboard queue, ordered by priority tier (P1 → P4), and the approver
  * approves from it as seats free up (or moves one back to review).
  *
+ * Requests from the MEO QR page are written by an anonymous browser, which the
+ * MEO rules cannot make count seats, so they arrive Pending. watchQrRequests()
+ * puts each one through the same check as it lands (checkQrRequest), counting
+ * only the Pending requests filed before it, and stamps queueCheckedAt.
+ *
  * Firestore access is the Admin SDK through the MEO service account, so the
  * MEO firestore.rules do not apply: every check those rules make for a media
  * request is made here instead.
@@ -492,8 +497,92 @@ async function withdrawRequest(client, matchId) {
   });
 }
 
+/**
+ * The waiting-list check for one QR request: Waitlisted when every free seat
+ * in its zone was already requested by an earlier Pending request, otherwise
+ * left Pending. Either way it is stamped queueCheckedAt, so it is checked once.
+ * Returns the resulting status, or null when there was nothing to check.
+ */
+async function checkQrRequest(requestId, now = Date.now()) {
+  if (!connected()) return null;
+  const { approval: A } = await libs();
+  const settings = await readSettings();
+  if (!settings.enabled) return null;
+  const ref = db().collection('ticketRequests').doc(requestId);
+  const unchecked = (r) => !!r && r.source === 'qr' && r.status === 'Pending' && !r.queueCheckedAt;
+  const first = await ref.get();
+  const r0 = first.exists ? first.data() : null;
+  if (!unchecked(r0)) return null;
+  const match = await readMatch(r0.matchId);
+  const issuable = match ? await issuableFor(match.venueCode, settings) : null;
+
+  return db().runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const r = snap.exists ? snap.data() : null;
+    if (!unchecked(r)) return null;
+    const at = new Date(now).toISOString();
+    if (!match || !ZONE_NAMES[r.zone]) {
+      tx.update(ref, { queueCheckedAt: at });
+      return 'Pending';
+    }
+    const [shards, others] = await Promise.all([
+      tx.get(db().collection('ticketMatches').doc(r.matchId).collection('seatMaps')),
+      tx.get(db().collection('ticketRequests').where('matchId', '==', r.matchId)),
+    ]);
+    const seats = {};
+    for (const d of shards.docs) Object.assign(seats, (d.data() || {}).seats || {});
+    const free = A.freeSeats(match, seats, r.zone, issuable);
+    // Only requests filed before this one (ties by id), so two QR requests
+    // that land together are ranked the way they arrived.
+    const mine = String(r.createdAt || '');
+    const earlier = others.docs.filter((d) => {
+      if (d.id === requestId) return false;
+      const o = d.data() || {};
+      if (o.status !== 'Pending' || o.zone !== r.zone) return false;
+      const t = String(o.createdAt || '');
+      return t < mine || (t === mine && d.id < requestId);
+    }).length;
+    if (queueFull(free.length, earlier)) {
+      tx.update(ref, { status: 'Waitlisted', waitlistedAt: at, waitlistedBy: 'auto', queueCheckedAt: at });
+      return 'Waitlisted';
+    }
+    tx.update(ref, { queueCheckedAt: at });
+    return 'Pending';
+  });
+}
+
+let qrUnsub = null;
+let qrChain = Promise.resolve();
+/**
+ * Watch the MEO queue for unchecked QR requests and check them one at a time,
+ * oldest first. Started once by server.js; re-arms itself after an error.
+ */
+function watchQrRequests() {
+  if (qrUnsub || !connected()) return;
+  const q = db().collection('ticketRequests').where('source', '==', 'qr').where('status', '==', 'Pending');
+  if (typeof q.onSnapshot !== 'function') return;
+  qrUnsub = q.onSnapshot((snap) => {
+    const fresh = snap.docChanges()
+      .filter((c) => c.type === 'added' && !(c.doc.data() || {}).queueCheckedAt)
+      .map((c) => ({ id: c.doc.id, at: String((c.doc.data() || {}).createdAt || '') }))
+      .sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
+    for (const { id } of fresh) {
+      qrChain = qrChain.then(() => checkQrRequest(id))
+        .then((st) => { if (st === 'Waitlisted') console.log(`[meo-tickets] QR request ${id} → waiting list`); })
+        .catch((e) => console.error('[meo-tickets] QR waiting-list check:', e.message));
+    }
+  }, (err) => {
+    console.error('[meo-tickets] QR watcher:', err.message);
+    qrUnsub = null;
+    const t = setTimeout(watchQrRequests, 60 * 1000);
+    if (t.unref) t.unref();
+  });
+}
+
 module.exports = {
   TicketError,
+  checkQrRequest,
+  watchQrRequests,
   connected,
   zoneForRole,
   listForClient,

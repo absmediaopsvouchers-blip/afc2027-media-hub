@@ -191,6 +191,10 @@ async function main() {
   }, 2 * 60 * 1000);
   if (ticketAlertSweep.unref) ticketAlertSweep.unref();
 
+  // QR-page ticket requests join the waiting list when every seat is taken
+  // (src/meo-tickets.js): checked as they land in the MEO queue.
+  try { require('./src/meo-tickets').watchQrRequests(); } catch (e) { console.error('[meo-tickets]', e.message); }
+
   app.listen(PORT, HOST, () => printBanner(PORT));
 }
 
